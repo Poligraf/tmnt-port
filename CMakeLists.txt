@@ -414,7 +414,8 @@ elseif(TMNT_WINDOW_PROGRAM)
 		# The Windows package (tmnt_package): what a player downloads, build/package/tmnt-windows-x64.zip, a folder
 		# tmnt with TMNT Arcade.exe and TMNT.exe, the console version (SDL and the C runtime inside them), and the
 		# font.bmp they write with, the keys' and buttons' pictures of TMNT's CONTROLS (input_prompts.bmp), TMNT's
-		# ChevimanPorts splash (chevimanports.bmp), the package's README.txt (docs/package), the project's LICENSE.txt, and licenses/ with the terms of what is in
+		# ChevimanPorts splash (chevimanports.bmp), the package's README.txt and recomplauncher.json (docs/package: how
+		# RecompLauncher sets TMNT up, starts it and shows its settings), the project's LICENSE.txt, and licenses/ with the terms of what is in
 		# it or what it follows: MAME's and ymfm's (the board's video and sound), arcade-lan's (TMNT's LAN game),
 		# SDL's, SDL_GameControllerDB's and Kenney's. The two games alone (Sebas, 09-11-2026: the devices in
 		# packages of their own, with their makers: the CI's devices job, ports/pack_devices.py). Nothing of the ROM
@@ -436,6 +437,8 @@ elseif(TMNT_WINDOW_PROGRAM)
 					${CMAKE_SOURCE_DIR}/ports/sdl/font/font.bmp ${CMAKE_SOURCE_DIR}/ports/sdl/prompts/input_prompts.bmp
 					${CMAKE_SOURCE_DIR}/console/art/chevimanports.bmp ${TMNT_PACKED}
 				COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/docs/package/README.txt ${TMNT_PACKED}/README.txt
+				COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/docs/package/recomplauncher.json
+					${TMNT_PACKED}/recomplauncher.json
 				COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${TMNT_PACKED}/LICENSE.txt
 				COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/docs/package/licenses/MAME.txt
 					${TMNT_PACKED}/licenses/MAME.txt

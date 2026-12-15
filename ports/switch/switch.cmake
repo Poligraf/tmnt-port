@@ -14,7 +14,7 @@
 # (tmnt.assets) from its own romfs, which a computer fills with the player's (the .nsp, made there with the player's
 # keys by TMNT NSP; or, where this build has the pack beside the executables, build/bin/tmnt.assets, the .nro: the
 # player's own, never shared); with none there, from sdmc:/switch/tmnt/, where it takes the assets out of the
-# player's tmnt.zip at its first start (main.c's device_assets: the release's .nro, tmnt-switch.zip, carries none).
+# player's tmnt.zip at its first start (main.c's device_assets: the release's .nro, tmnt-switch-arm64.zip, carries none).
 # Each game its own title, in homebrew's range
 
 target_compile_definitions(tmnt_console_game PUBLIC TMNT_HANDHELD TMNT_SCREEN_WIDE TMNT_SYSTEM_EXIT)
