@@ -6,7 +6,15 @@ Players) beside the game, and it takes its assets out of it the first time it st
 
 **To try**
 
-Nothing yet: this one is 1.1.3 as it was released. The next changes come here as they are made.
+- **RecompLauncher**: each computer's package carries `recomplauncher.json`, so
+  [RecompLauncher](https://recomplauncher.com/game/tmnt-port) can set TMNT up for you: you pick your `tmnt.zip` once, and
+  it keeps the game's assets, settings and saves in the game's folder; its Big Picture mode starts the games in full
+  screen. If you use it, say how it went.
+- **The packages' new names**, so a launcher can tell what each is for: `tmnt-arcade-macos.zip`,
+  `tmnt-switch-arm64.zip`, `tmnt-android-arm64-armv7.zip`, `tmnt-anbernic-arm64.zip` and `tmnt-ios-arm64.zip`.
+- **Linux**: the games are built on Debian 12, so they run on older distributions too (from glibc 2.34 on).
+- **`portable.txt`** on Linux and macOS: a file of that name beside the games keeps their assets, settings and logs
+  beside them, as on Windows.
 
 The game is free, and stays free. To support the decompilations and the ports, and have a say in what comes
 next: [patreon.com/ChevimanPorts](https://www.patreon.com/ChevimanPorts). Entirely optional.

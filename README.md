@@ -1,5 +1,7 @@
 # Teenage Mutant Ninja Turtles — port
 
+<a href="https://recomplauncher.com/game/tmnt-port"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Konami's 1989 arcade game *Teenage Mutant Ninja Turtles* as a native game for computers, the Raspberry Pi, the Nintendo
 Switch, Android, iPhone and iPad, and Anbernic's handhelds, built on its decompilation,
 [tmntarcade-decomp](https://github.com/cheviman/tmntarcade-decomp): the game's programs in C, checked frame by
@@ -25,22 +27,24 @@ takes its assets out of it.
 
 Download the package for Windows, Linux or macOS from the
 [releases](https://github.com/cheviman/tmnt-port/releases) (on macOS TMNT Arcade comes in a package of its own,
-`tmnt-arcade-macos-universal.zip`; a Raspberry Pi 3 or later, with the 64-bit Raspberry Pi OS, takes
+`tmnt-arcade-macos.zip`; a Raspberry Pi 3 or later, with the 64-bit Raspberry Pi OS, takes
 `tmnt-raspberrypi-arm64.tar.gz`). Keep `tmnt.zip` beside the game, or drop it on its window when it asks: the
-first time, it takes the assets out of it.
+first time, it takes the assets out of it. Or let [RecompLauncher](https://recomplauncher.com/game/tmnt-port) set
+TMNT up for you, from the `recomplauncher.json` in each computer's package: you pick your `tmnt.zip` once, and it
+keeps the game, its settings and its saves in the game's folder.
 
 Each device has a package of its own, its games without assets (Android's, when the release signs them), ready to
 take them out of your `tmnt.zip` on the device, beside the tool that makes your own of them on a computer (for
 Windows, macOS and Linux):
 
-- **Nintendo Switch** (`tmnt-switch.zip`): `TMNT.nro` and `TMNT Arcade.nro` for the Homebrew Menu, with `tmnt.zip`
+- **Nintendo Switch** (`tmnt-switch-arm64.zip`): `TMNT.nro` and `TMNT Arcade.nro` for the Homebrew Menu, with `tmnt.zip`
   in `/switch/tmnt/` on the SD card; or TMNT NSP makes `TMNT.nsp` and `TMNT Arcade.nsp` for the HOME menu.
-- **Android** (`tmnt-android.zip`): TMNT APK makes `TMNT.apk` and `TMNT Arcade.apk` with the assets inside, signed
+- **Android** (`tmnt-android-arm64-armv7.zip`): TMNT APK makes `TMNT.apk` and `TMNT Arcade.apk` with the assets inside, signed
   with a key of yours ([ports/android/apk](ports/android/apk/README.md)); a release signed with the project's key also
   has them in `ready/`, without assets, with `tmnt.zip` in the app's folder.
   Phones, tablets, and TVs with Android TV or Google TV (the Chromecast with Google TV too: its Android is 32-bit, and
   the APKs have both kinds), in the TV's apps with a banner.
-- **Anbernic's H700 handhelds** (`tmnt-anbernic.zip`, RG40XX H...): the folder for PORTS, with `tmnt.zip` in
+- **Anbernic's H700 handhelds** (`tmnt-anbernic-arm64.zip`, RG40XX H...): the folder for PORTS, with `tmnt.zip` in
   `PORTS/tmnt/`; or TMNT Anbernic makes it with the assets inside.
 
 What a tool makes has the game's data in it: it is yours alone, never share it. Each package's `README.txt` says how.
