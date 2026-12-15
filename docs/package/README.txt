@@ -12,7 +12,7 @@ Two games come in it, the same program:
 
 They are TMNT Arcade.exe and TMNT.exe on Windows, TMNT Arcade.app and TMNT.app on macOS, and TMNT Arcade
 and TMNT on Linux and on a Raspberry Pi. On macOS each comes in a package of its own: tmnt-macos-universal.zip has TMNT (and
-the tools for the devices), tmnt-arcade-macos-universal.zip TMNT Arcade.
+the tools for the devices), tmnt-arcade-macos.zip TMNT Arcade.
 
 What you need
 -------------
@@ -24,8 +24,9 @@ with them, and TMNT shows the last after the Konami logo (on macOS they are insi
 
 The first time a game starts it takes its assets out of the ROM set (a few seconds) and keeps them in
 the folder assets: beside the games on Windows, in ~/.local/share/TMNT on Linux, in
-~/Library/Application Support/TMNT on macOS. From then on both start from them and never open the ROM
-set again. The assets come from your ROM set, so they are yours alone: never share them.
+~/Library/Application Support/TMNT on macOS (on those two, beside the games when a file portable.txt is
+beside them). From then on both start from them and never open the ROM set again. The assets come from
+your ROM set, so they are yours alone: never share them.
 
 macOS: the .apps are not signed with a certificate. The first time, open one with a right click and
 Open (on macOS 15 and later: System Settings, Privacy & Security, Open Anyway).
@@ -96,14 +97,20 @@ there is no pause: Escape leaves the game, which goes on for the others.
 Game controllers: the same, X both at once, Start is START, Back pauses (Start too, in the game). OPTIONS >
 CONTROLS changes each player's keys and buttons, SPECIAL's among them.
 
+RecompLauncher
+--------------
+recomplauncher.json lets RecompLauncher (recomplauncher.com) set the games up: it asks for your tmnt.zip
+once, has TMNT take the assets out of it (TMNT --prepare --game=tmnt.zip), and keeps them, tmnt.ini and
+controls.ini in the folder it gives the game. Its Big Picture mode starts the games in full screen.
+
 The devices
 -----------
 The Nintendo Switch, Android (phones, tablets, TVs), iPhone and iPad, and Anbernic's H700 handhelds have
-packages of their own in the release: tmnt-switch.zip, tmnt-android.zip, tmnt-ios.zip (the two games to
-install yourself, its README says how) and tmnt-anbernic.zip. Each has the device's games
-without assets (Android's, when the release signs them), ready to take them out of your tmnt.zip on the
-device, and the tool that makes your own of them on a computer with your ROM set (for Windows, macOS and
-Linux); its README says how.
+packages of their own in the release: tmnt-switch-arm64.zip, tmnt-android-arm64-armv7.zip,
+tmnt-ios-arm64.zip (the two games to install yourself, its README says how) and tmnt-anbernic-arm64.zip.
+Each has the device's games without assets (Android's, when the release signs them), ready to take them
+out of your tmnt.zip on the device, and the tool that makes your own of them on a computer with your ROM
+set (for Windows, macOS and Linux); its README says how.
 
 Licenses
 --------

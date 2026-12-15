@@ -1,0 +1,37 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "TMNT Arcade",
+  "repo": "cheviman/tmnt-port",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your arcade ROM set: MAME's tmnt set (World 4 Players), as tmnt.zip or the folder with its files.",
+      "help": "MAME's other sets of TMNT have programs of their own and don't work.",
+      "formats": [
+        { "type": "file", "extensions": ["zip"] },
+        { "type": "folder" }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["TMNT Arcade.app"]
+  },
+  "prepare": {
+    "program": ["TMNT Arcade.app"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "The game's graphics and sounds from your ROM set",
+    "done": ["{data}/assets/version.txt"]
+  },
+  "saves": [],
+  "folders": {
+    "logs": [{ "path": "{data}" }]
+  },
+  "looks": {
+    "allowed": false,
+    "reason": "The game has its own pixels: F3 switches between smooth and sharp."
+  },
+  "system": {
+    "macos": { "version": "11" }
+  }
+}

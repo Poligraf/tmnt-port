@@ -4,7 +4,7 @@
 #              built on Debian 12 for arm64 and packed as tmnt-raspberrypi-arm64.tar.gz
 # Version:     0.1.0
 # Created:     19-11-2026
-# Modified:    19-11-2026
+# Modified:    15-12-2026
 # Author:      Sebastian Toyos
 #
 # Usage: sh ports/raspberrypi/build.sh [--tools]
@@ -52,8 +52,9 @@ cmake -S "$SOURCE" -B "$BUILD" -G Ninja -DCMAKE_BUILD_TYPE=Release -DTMNT_REFERE
 	-DTMNT_BIN_DIR="$BUILD/bin"
 cmake --build "$BUILD" --parallel "$JOBS" --target tmnt tmnt_console tmnt_game_headless tmnt_console_headless
 
-# What a player runs: the folder tmnt with the two games, their pictures beside them, the README and the licenses
-# (the computers' packages' own: .github/workflows/build.yml's Pack), in a tar, which keeps the games' permissions
+# What a player runs: the folder tmnt with the two games, their pictures beside them, recomplauncher.json
+# (RecompLauncher's setup, start and settings for TMNT), the README and the licenses (the computers' packages' own:
+# .github/workflows/build.yml's Pack), in a tar, which keeps the games' permissions
 PACKED="$DIST/tmnt"
 rm -rf "$PACKED" "$DIST/$NAME.tar.gz"
 mkdir -p "$PACKED/licenses"
@@ -61,6 +62,7 @@ cp "$BUILD/bin/TMNT Arcade" "$BUILD/bin/TMNT" "$BUILD/bin/font.bmp" "$BUILD/bin/
 	"$BUILD/bin/tmnt.png" "$PACKED/"
 cp "$SOURCE/LICENSE" "$PACKED/LICENSE.txt"
 cp "$SOURCE/docs/package/README.txt" "$PACKED/README.txt"
+cp "$SOURCE/docs/package/recomplauncher.json" "$PACKED/recomplauncher.json"
 cp "$SOURCE/docs/package/licenses/MAME.txt" "$PACKED/licenses/MAME.txt"
 cp "$SOURCE/tools/core/konami/reference/ymfm/LICENSE" "$PACKED/licenses/ymfm.txt"
 cp "$SOURCE/lan/LICENSE" "$PACKED/licenses/arcade-lan.txt"
@@ -68,7 +70,7 @@ cp "$BUILD/_deps/sdl3-src/LICENSE.txt" "$PACKED/licenses/SDL3.txt"
 cp "$SOURCE/ports/sdl/controllerdb/LICENSE" "$PACKED/licenses/SDL_GameControllerDB.txt"
 cp "$SOURCE/ports/sdl/font/License.txt" "$PACKED/licenses/Kenney-Mini.txt"
 cp "$SOURCE/ports/sdl/prompts/License.txt" "$PACKED/licenses/Kenney-Input-Prompts.txt"
-chmod 644 "$PACKED"/*.txt "$PACKED"/*.bmp "$PACKED"/*.png "$PACKED"/licenses/*
+chmod 644 "$PACKED"/*.txt "$PACKED"/*.bmp "$PACKED"/*.png "$PACKED/recomplauncher.json" "$PACKED"/licenses/*
 chmod 755 "$PACKED/TMNT Arcade" "$PACKED/TMNT"
 (cd "$DIST" && tar czf "$NAME.tar.gz" tmnt)
 ls -la "$PACKED" "$DIST/$NAME.tar.gz"

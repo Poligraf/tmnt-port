@@ -403,3 +403,36 @@ for the NSP, the APK and the Anbernic's PORTS, the aarch64 tasks for the Switch 
     it). macOS, iOS and the Raspberry Pi are the CI's builds. The window's own work a frame was not measured; if a
     device still falls short, that and the program's 0.45 ms are what is left to look at, the video being a
     quarter of a frame's time now.
+- **RecompLauncher** (15-12-2026, Sebas: "Add RecompLauncher support to this project", by
+  github.com/elripalda/RecompLauncher's docs/ADD-SUPPORT.md; the port is listed there as tmnt-port): each computer's
+  package carries recomplauncher.json (docs/package/: TMNT's, and recomplauncher-arcade.json for TMNT Arcade's macOS
+  package), which asks for the ROM set once (tmnt.zip or the folder with its files), has TMNT take the assets out
+  with `--prepare --game=SET` (main.c's prepare: how far it is on the standard output, `progress 1 Already built`
+  when this version's assets are there, `wrong-input game ...` and 2 for what is not the set, 3 with no set given),
+  and starts the game with RECOMPLAUNCHER_DATA as its folder: the assets, tmnt.ini, controls.ini and the logs go
+  there. Its settings are tmnt.ini's (the window, WIDE, PIXELS, the integer scale, VSYNC, FPS, PRESS START, the
+  volume, the region, the coins, MULTIPLAYER's continues; dsw1 to dsw3 stay OPTIONS').
+  RECOMPLAUNCHER_MODE=bigpicture starts both games in full screen, never written to tmnt.ini. Without the launcher's
+  variables nothing changes, but for two things a player may use: `--game SET`, the set the first start takes the
+  assets from before the window that asks for it, and portable.txt on Linux and macOS, the game's folder beside it
+  as on Windows. The packages' names say their system, as the launcher's shop picks each computer's by its name
+  (sunset-port's rule): tmnt-arcade-macos.zip, tmnt-switch-arm64.zip, tmnt-android-arm64-armv7.zip,
+  tmnt-anbernic-arm64.zip and tmnt-ios-arm64.zip (pack_devices.py's PROCESSORS). Linux x64 is built in
+  debian:bookworm, so its games need glibc 2.34 as the json says (Ubuntu 24.04's needed 2.38), and the macOS .apps
+  say 11.0 in their Info.plist. ports/check_packages.py (sunset-port's) checks each package as the launcher sees it:
+  its json, the glibc and macOS its programs need, and with --run it prepares and starts the games; the workflow
+  runs it on each computer's package and on all of them in the job packages.
+  - **Checked.** The two json against the launcher's schema. The 18 scenarios identical (check_scenarios
+    --native-only --video --sound). rom_in_executables: one stretch of planar tiles and one of planar sprites in
+    TMNT.exe and TMNT Arcade.exe, as in those of 10-12-2026, before this. Windows (MSVC, no warnings): --prepare
+    with no set (3), a file that is not a .zip, a .zip without the set and a path that is not there (2),
+    tmnt-rom.zip (0, 2 s), again (Already built), TMNT Arcade with the set's folder and TMNT with a folder holding
+    tmnt.zip, the three assets folders identical; both games started with the launcher's variables, from its folder,
+    their log and controls.ini there, full screen in bigpicture and the window in desktop, tmnt.ini not written;
+    tmnt_package's zip with check_packages.py --run: it prepares and starts. Linux (WSL, Ubuntu 24.04 and 22.04, SDL
+    3 from its source without XTEST): the same --prepare runs, portable.txt, XDG_DATA_HOME's folder, the three
+    assets folders identical, both games started for 4 s with SDL's dummy drivers; 22.04's games need glibc 2.34 at
+    most.
+  - **Not tried.** The workflow itself (Debian 12's container, the job packages), macOS (plutil, a .app's
+    portable.txt, the json in TMNT Arcade's package), the Raspberry Pi's package, the devices' packages under their
+    new names, and the launcher itself.

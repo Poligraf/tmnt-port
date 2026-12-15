@@ -12,10 +12,13 @@
 #              packages and docs/releases/<tag>.md as its notes. On a push to the branch testing, the pre-release
 #              testing (its tag testing-build): the next release's changes for the players to try, made again at
 #              each push, never the latest release, TMNT's OPTIONS showing V<version>-TEST<the run's number>. It runs
-#              on main, testing, main's pull requests and the tags, and by hand on any branch (ports/PLAN.md)
-# Version:     0.5.0
+#              on main, testing, main's pull requests and the tags, and by hand on any branch (ports/PLAN.md). Each
+#              computer's package carries recomplauncher.json (RecompLauncher's setup, start and settings), is unpacked
+#              and started on its own system as that launcher does, and the nine are checked together
+#              (ports/check_packages.py, sunset-port's): with a problem there is no release
+# Version:     0.6.0
 # Created:     04-11-2026
-# Modified:    09-11-2026
+# Modified:    15-12-2026
 # Author:      Sebastian Toyos
 name: build
 
@@ -39,13 +42,24 @@ jobs:
         include:
           - name: linux-x64
             os: ubuntu-24.04
+            container: debian:bookworm    # (as the Raspberry Pi's: the games run from glibc 2.34 on, as
+                                          # recomplauncher.json says; Ubuntu 24.04's own compiler and libraries made
+                                          # them need 2.38, sunset-port's)
           - name: macos-universal
             os: macos-15    # (the .apps for macOS 11 on)
           - name: windows-x64
             os: windows-2022
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
     steps:
+      # (git before the checkout: without it the action takes the repository's archive, which has no submodules)
+      - name: Git (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+
       # (tools/core, the shared core, holds ymfm's license, which the package carries; lan/, arcade-lan, TMNT's LAN)
       - uses: actions/checkout@v7
         with:
@@ -57,8 +71,9 @@ jobs:
       - name: Tools (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ninja-build libasound2-dev libpulse-dev libx11-dev libxext-dev \
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential cmake ninja-build python3 pkg-config \
+            libasound2-dev libpulse-dev libx11-dev libxext-dev \
             libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxinerama-dev libxss-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libpipewire-0.3-dev \
             libdrm-dev libgbm-dev libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libudev-dev libdbus-1-dev
@@ -88,7 +103,8 @@ jobs:
       # "damaged"), their pictures beside them on Linux, the package's README.txt, the project's LICENSE.txt and
       # licenses/ (MAME's and ymfm's: the board's video and sound follow their behavior and tables; arcade-lan's,
       # TMNT's LAN; SDL's and SDL_GameControllerDB's, zlib; Kenney's, CC0: the first run's and the menus' letters,
-      # the controls' pictures). Linux's in a tar of our own: the artifacts' zip loses the executables' permissions
+      # the controls' pictures), and recomplauncher.json (docs/package: how RecompLauncher sets TMNT up, starts it and
+      # shows its settings). Linux's in a tar of our own: the artifacts' zip loses the executables' permissions
       - name: Pack (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -110,6 +126,7 @@ jobs:
           done
           cp LICENSE dist/tmnt/LICENSE.txt
           cp docs/package/README.txt dist/tmnt/README.txt
+          cp docs/package/recomplauncher.json dist/tmnt/recomplauncher.json
           cp docs/package/licenses/MAME.txt dist/tmnt/licenses/MAME.txt
           cp tools/core/konami/reference/ymfm/LICENSE dist/tmnt/licenses/ymfm.txt
           cp lan/LICENSE dist/tmnt/licenses/arcade-lan.txt
@@ -118,15 +135,20 @@ jobs:
           cp ports/sdl/font/License.txt dist/tmnt/licenses/Kenney-Mini.txt
           cp ports/sdl/prompts/License.txt dist/tmnt/licenses/Kenney-Input-Prompts.txt
           if [ "$RUNNER_OS" = macOS ]; then
+            # (the .apps say the oldest macOS they run on, recomplauncher.json's too: an older one tells the player)
             for app in dist/tmnt/*.app; do
+              plutil -insert LSMinimumSystemVersion -string 11.0 "$app/Contents/Info.plist"
               codesign --force --deep --sign - "$app"
               codesign --verify --deep --strict --verbose=2 "$app"
             done
-            # TMNT Arcade in a package of its own, with the README and the licenses: a launcher that installs a
-            # release's macOS package took its first .app, TMNT Arcade, and left TMNT out (issue 7)
+            # TMNT Arcade in a package of its own, with the README, the licenses and the recomplauncher.json that
+            # starts it: a launcher that installs a release's macOS package took its first .app, TMNT Arcade, and
+            # left TMNT out (issue 7). Its name has no "universal": with it, RecompLauncher's shop takes it for the
+            # Mac's package (sunset-port's 1.0.4; ports/check_packages.py has the shop's rule)
             mkdir -p dist/tmnt-arcade
             mv "dist/tmnt/TMNT Arcade.app" dist/tmnt-arcade/
             cp -R dist/tmnt/licenses dist/tmnt/LICENSE.txt dist/tmnt/README.txt dist/tmnt-arcade/
+            cp docs/package/recomplauncher-arcade.json dist/tmnt-arcade/recomplauncher.json
             ls -la dist/tmnt-arcade
           fi
           ls -la dist/tmnt dist/tmnt/licenses
@@ -135,9 +157,25 @@ jobs:
             Linux) tar czf tmnt-${{ matrix.name }}.tar.gz tmnt ;;
             macOS)
               ditto -c -k --keepParent tmnt tmnt-${{ matrix.name }}.zip
-              ditto -c -k --keepParent tmnt-arcade tmnt-arcade-${{ matrix.name }}.zip
+              ditto -c -k --keepParent tmnt-arcade tmnt-arcade-macos.zip
               ;;
           esac
+
+      # each package as a player gets it, unpacked and started as RecompLauncher does: its setup step (--prepare) with
+      # no ROM set and with a wrong one (no ROM set here: each must say so), then the game itself, which stays
+      - name: Run the package (Windows)
+        if: runner.os == 'Windows'
+        run: python ports/check_packages.py --run dist/tmnt-windows-x64.zip
+
+      - name: Run the package (Linux)
+        if: runner.os == 'Linux'
+        run: python3 ports/check_packages.py --run dist/tmnt-linux-x64.tar.gz
+
+      - name: Run the packages (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 ports/check_packages.py --run dist/tmnt-macos-universal.zip
+          python3 ports/check_packages.py --run dist/tmnt-arcade-macos.zip
 
       # this computer's kit for the devices' packages (the job devices): the devices' tools (TMNT NSP, TMNT APK,
       # TMNT Anbernic: plain programs, the .exe on Windows), font.bmp (their letters: on macOS the build leaves it
@@ -167,7 +205,7 @@ jobs:
           name: tmnt-${{ matrix.name }}
           path: |
             dist/tmnt-${{ matrix.name }}.*
-            dist/tmnt-arcade-${{ matrix.name }}.*
+            dist/tmnt-arcade-macos.zip
             dist/tmnt-${{ matrix.name }}-kit.tar.gz
 
   # The Nintendo Switch: TMNT's and TMNT Arcade's .nsp pieces (main, main.npdm, control.nacp, icon.jpg each), with
@@ -318,6 +356,9 @@ jobs:
       - name: Build and pack
         run: sh ports/raspberrypi/build.sh --tools
 
+      - name: Run the package
+        run: python3 ports/check_packages.py --run dist/tmnt-raspberrypi-arm64.tar.gz
+
       - uses: actions/upload-artifact@v7
         with:
           name: tmnt-raspberrypi-arm64
@@ -431,10 +472,11 @@ jobs:
           path: screens/
           if-no-files-found: ignore
 
-  # The devices' packages (ports/pack_devices.py): tmnt-switch.zip, tmnt-android.zip and tmnt-anbernic.zip, each the
+  # The devices' packages (ports/pack_devices.py): tmnt-switch-arm64.zip, tmnt-android-arm64-armv7.zip and
+  # tmnt-anbernic-arm64.zip (their processors in their names: RecompLauncher's shop takes them apart), each the
   # device's games beside its tool for Windows, macOS and Linux (the computers' kits), font.bmp, the licenses and its
   # README (docs/package/README-*.txt); and ready for the device: the Switch's .nro in sd/, Android's signed APKs in
-  # ready/ (when the repository has the key), Anbernic's folder as the card's PORTS; and tmnt-ios.zip, the two .ipa
+  # ready/ (when the repository has the key), Anbernic's folder as the card's PORTS; and tmnt-ios-arm64.zip, the two .ipa
   # with their README and the licenses
   devices:
     name: devices
@@ -504,12 +546,31 @@ jobs:
           name: tmnt-devices
           path: dist/tmnt-*.zip
 
+  # The nine packages together, as the release has them (ports/check_packages.py): each whole, what its
+  # recomplauncher.json starts in it, the glibc and the macOS it says, nothing of the game's data, and the one
+  # RecompLauncher's shop takes for each computer by its name the right one. The release and the pre-release wait for it
+  packages:
+    name: packages
+    runs-on: ubuntu-24.04
+    needs: [build, raspberrypi, devices]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: tmnt-*
+          path: dist
+          merge-multiple: true
+
+      - name: Check
+        run: python3 ports/check_packages.py dist
+
   # A tag v*: the release, the computers' five packages (the Raspberry Pi's among them) and the devices' four, and
   # its notes
   # (docs/releases/<tag>.md, written before the tag)
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, raspberrypi, devices]
+    needs: [build, raspberrypi, devices, packages]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -530,8 +591,9 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "TMNT $GITHUB_REF_NAME" \
             --notes-file "docs/releases/$GITHUB_REF_NAME.md" \
             dist/tmnt-windows-x64.zip dist/tmnt-linux-x64.tar.gz dist/tmnt-macos-universal.zip \
-            dist/tmnt-arcade-macos-universal.zip dist/tmnt-raspberrypi-arm64.tar.gz \
-            dist/tmnt-switch.zip dist/tmnt-android.zip dist/tmnt-anbernic.zip dist/tmnt-ios.zip
+            dist/tmnt-arcade-macos.zip dist/tmnt-raspberrypi-arm64.tar.gz \
+            dist/tmnt-switch-arm64.zip dist/tmnt-android-arm64-armv7.zip dist/tmnt-anbernic-arm64.zip \
+            dist/tmnt-ios-arm64.zip
 
   # A push to the branch testing: the pre-release testing, the next release's changes for the players to try, the
   # same nine packages; made again at each push (the last one deleted, its tag testing-build with it, and made on
@@ -539,7 +601,7 @@ jobs:
   # takes it. Its notes: docs/releases/testing.md and the commit
   testing:
     if: github.ref == 'refs/heads/testing'
-    needs: [build, raspberrypi, devices]
+    needs: [build, raspberrypi, devices, packages]
     runs-on: ubuntu-24.04
     concurrency:
       group: testing-release
@@ -565,5 +627,6 @@ jobs:
           gh release create testing-build --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "TMNT testing (V$version)" --notes-file notes.md \
             dist/tmnt-windows-x64.zip dist/tmnt-linux-x64.tar.gz dist/tmnt-macos-universal.zip \
-            dist/tmnt-arcade-macos-universal.zip dist/tmnt-raspberrypi-arm64.tar.gz \
-            dist/tmnt-switch.zip dist/tmnt-android.zip dist/tmnt-anbernic.zip dist/tmnt-ios.zip
+            dist/tmnt-arcade-macos.zip dist/tmnt-raspberrypi-arm64.tar.gz \
+            dist/tmnt-switch-arm64.zip dist/tmnt-android-arm64-armv7.zip dist/tmnt-anbernic-arm64.zip \
+            dist/tmnt-ios-arm64.zip
