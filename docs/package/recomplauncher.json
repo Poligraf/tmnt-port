@@ -1,0 +1,176 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "TMNT",
+  "repo": "cheviman/tmnt-port",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your arcade ROM set: MAME's tmnt set (World 4 Players), as tmnt.zip or the folder with its files.",
+      "help": "MAME's other sets of TMNT have programs of their own and don't work.",
+      "formats": [
+        { "type": "file", "extensions": ["zip"] },
+        { "type": "folder" }
+      ]
+    }
+  ],
+  "start": {
+    "program": [
+      "TMNT.exe",
+      "TMNT.app",
+      "TMNT"
+    ]
+  },
+  "prepare": {
+    "program": [
+      "TMNT.exe",
+      "TMNT.app",
+      "TMNT"
+    ],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "The game's graphics and sounds from your ROM set",
+    "done": ["{data}/assets/version.txt"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/tmnt.ini" }]
+    }
+  ],
+  "saves": ["{data}/tmnt.ini", "{data}/controls.ini"],
+  "folders": {
+    "saves": [{ "path": "{data}" }],
+    "logs": [{ "path": "{data}" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "The settings, each player's controls and the logs of the last three runs.", "open": "saves" }
+  ],
+  "looks": {
+    "allowed": false,
+    "reason": "The game has its own pixels in OPTIONS > VIDEO: sharp, smooth, bilinear and CRT."
+  },
+  "system": {
+    "linux": { "glibc": "2.34" },
+    "macos": { "version": "11" }
+  },
+  "settings": [
+    {
+      "id": "window", "label": "Window", "group": "Video",
+      "help": "Full screen fills your screen. F11 or Alt+Enter switches in the game too.",
+      "choices": [
+        { "label": "Window", "set": { "full_screen": "0" } },
+        { "label": "Full screen", "set": { "full_screen": "1" } }
+      ],
+      "defaults": { "full_screen": "0" }
+    },
+    {
+      "id": "window_size", "label": "Window size", "group": "Video",
+      "help": "The window, in times the arcade's picture.",
+      "choices": [
+        { "label": "1x", "set": { "window_scale": "1" } },
+        { "label": "2x", "set": { "window_scale": "2" } },
+        { "label": "3x", "set": { "window_scale": "3" } },
+        { "label": "4x", "set": { "window_scale": "4" } },
+        { "label": "5x", "set": { "window_scale": "5" } },
+        { "label": "6x", "set": { "window_scale": "6" } }
+      ],
+      "defaults": { "window_scale": "3", "full_screen": "0" },
+      "when": { "full_screen": "0" }
+    },
+    {
+      "id": "wide", "label": "Wide", "group": "Video",
+      "help": "The stages drawn wider than the arcade's picture. Off is the cabinet's picture.",
+      "choices": [
+        { "label": "Off", "set": { "wide": "off" } },
+        { "label": "16:10", "set": { "wide": "16:10" } },
+        { "label": "16:9", "set": { "wide": "16:9" } },
+        { "label": "20:9", "set": { "wide": "20:9" } }
+      ],
+      "defaults": { "wide": "off" }
+    },
+    {
+      "id": "pixels", "label": "Pixels", "group": "Video",
+      "help": "Sharp keeps the arcade's pixels crisp, smooth and bilinear soften them, CRT draws an arcade monitor's lines.",
+      "choices": [
+        { "label": "Sharp", "set": { "pixels": "sharp" } },
+        { "label": "Smooth", "set": { "pixels": "smooth" } },
+        { "label": "Bilinear", "set": { "pixels": "bilinear" } },
+        { "label": "CRT", "set": { "pixels": "crt" } }
+      ],
+      "defaults": { "pixels": "sharp" }
+    },
+    {
+      "id": "integer_scale", "label": "Integer scale", "group": "Video",
+      "help": "The picture a whole number of times its pixels, so every pixel is the same size, with a border around it.",
+      "choices": [
+        { "label": "Off", "set": { "integer_scale": "0" } },
+        { "label": "On", "set": { "integer_scale": "1" } }
+      ],
+      "defaults": { "integer_scale": "0" }
+    },
+    {
+      "id": "vsync", "label": "V-Sync", "group": "Video",
+      "help": "Each frame shown at your screen's refresh, with no tearing.",
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ],
+      "defaults": { "vsync": "1" }
+    },
+    {
+      "id": "fps", "label": "Show FPS", "group": "Video",
+      "help": "The frames a second at the picture's top right.",
+      "choices": [
+        { "label": "Off", "set": { "fps": "0" } },
+        { "label": "On", "set": { "fps": "1" } }
+      ],
+      "defaults": { "fps": "0" }
+    },
+    {
+      "id": "press_start", "label": "Press Start", "group": "Video",
+      "help": "The PRESS START line under the box of a player who can come in.",
+      "choices": [
+        { "label": "Blinking", "set": { "press_start": "blink" } },
+        { "label": "Still", "set": { "press_start": "on" } },
+        { "label": "Off", "set": { "press_start": "off" } }
+      ],
+      "defaults": { "press_start": "blink" }
+    },
+    {
+      "id": "volume", "label": "Volume", "group": "Sound",
+      "help": "The game's volume. 5 is the arcade's own.",
+      "slider": { "key": "volume", "min": 0, "max": 10, "step": 1, "format": "%d" },
+      "defaults": { "volume": "5" }
+    },
+    {
+      "id": "region", "label": "Region", "group": "Game",
+      "help": "The title: Teenage Mutant Ninja Turtles (the World and US sets'), Hero Turtles (the UK's), or either with the Japanese subtitle.",
+      "choices": [
+        { "label": "Ninja", "set": { "region": "0" } },
+        { "label": "Hero", "set": { "region": "1" } },
+        { "label": "Japan", "set": { "region": "2" } },
+        { "label": "Hero Japan", "set": { "region": "3" } }
+      ],
+      "defaults": { "region": "0" }
+    },
+    {
+      "id": "coins", "label": "Coins", "group": "Game",
+      "help": "ARCADE with no coins, or each player's COIN as at the cabinet.",
+      "choices": [
+        { "label": "Free play", "set": { "coins": "0" } },
+        { "label": "Insert", "set": { "coins": "1" } }
+      ],
+      "defaults": { "coins": "0" }
+    },
+    {
+      "id": "lan_continues", "label": "LAN continues", "group": "Game",
+      "help": "MULTIPLAYER's continues in the rooms this computer hosts: 3 a player, or no end to them.",
+      "choices": [
+        { "label": "3 each", "set": { "lan_free_play": "0" } },
+        { "label": "Free play", "set": { "lan_free_play": "1" } }
+      ],
+      "defaults": { "lan_free_play": "0" }
+    }
+  ]
+}
