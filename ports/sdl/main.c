@@ -2,15 +2,16 @@
  *    Name:        main.c
  *    Description: the game in a window: SDL shows its screen, reads the controls and keeps the pace, around
  *                 the same game and board the headless runs check
- *    Version:     0.2.0
+ *    Version:     0.3.0
  *    Created:     29-10-2026
- *    Modified:    19-11-2026
+ *    Modified:    15-12-2026
  *    Author:      Sebastian Toyos
  *
  *    license:BSD-3-Clause
  *    Usage: "TMNT Arcade" [--script FILE [--fast]] [--hashes FILE] [--video-hashes FILE] [--sound-hashes FILE]
- *                         [--service] [--assets FOLDER or PACK] [--write-pack FILE]
- *           TMNT [--assets FOLDER or PACK]
+ *                         [--service] [--assets FOLDER or PACK] [--game ROMSET] [--write-pack FILE]
+ *           TMNT [--assets FOLDER or PACK] [--game ROMSET]
+ *           TMNT --prepare --game ROMSET    (and "TMNT Arcade" --prepare --game ROMSET)
  *
  *    TMNT Arcade, the arcade game as it is (runtime/src/game.c and the program): this file only wraps it. When
  *    each frame is done the port puts it in the window, queues its sound, reads the keyboard and the game
@@ -25,11 +26,15 @@
  *    The game's data is its assets (game/assets.h), the files tools/extract_assets.py writes from the
  *    player's ROM set: --assets (a folder, or a pack: tmnt.assets), or the pack or the folder 'assets' beside the
  *    executable, in the folder of what the game keeps (beside the executable on Windows, the user's own folder for
- *    it elsewhere: saves_folder), or in the current folder. A folder the first run made for another build of the
- *    game (its version.txt) is taken out again. Where there is none, the first run takes them out of the ROM set
- *    itself into the folder of what the game keeps (first_run.c, runtime/src/extract.c): tmnt.zip or rom/ beside
- *    the game or in that folder, or a set dropped on its window. --write-pack writes the pack of the assets
- *    loaded (for the devices, which never take them out of a ROM set) and stops.
+ *    it elsewhere, or beside the game with a portable.txt there: saves_folder), or in the current folder. A folder
+ *    the first run made for another build of the game (its version.txt) is taken out again. Where there is none,
+ *    the first run takes them out of the ROM set itself into the folder of what the game keeps (first_run.c,
+ *    runtime/src/extract.c): the one --game names (its .zip or its folder), tmnt.zip or rom/ beside the game or in
+ *    that folder, or a set dropped on its window. --write-pack writes the pack of the assets loaded (for the
+ *    devices, which never take them out of a ROM set) and stops. --prepare takes them out of --game's set with no
+ *    window and stops (RecompLauncher's setup step: docs/package/recomplauncher.json). Started by RecompLauncher,
+ *    all the game writes goes in the folder the launcher gives it (RECOMPLAUNCHER_DATA), and in its Big Picture
+ *    (RECOMPLAUNCHER_MODE) the game opens full screen.
  *
  *    --script plays a control script (runtime/include/tmnt/script.h) instead of the keyboard, to its end;
  *    --fast runs it without waiting for the frames' time. --hashes, --video-hashes and --sound-hashes write
@@ -103,6 +108,9 @@
 #endif
 #define MAPPINGS_FILE       "gamecontrollerdb.txt"    /* more game controllers for SDL (SDL_GameControllerDB's) */
 #define LOG_RUNS            3                         /* the runs whose logs are kept: .log, .1.log, .2.log (log_into) */
+#define PORTABLE_FILE       "portable.txt"    /* beside the game on Linux and macOS: what it keeps there (saves_folder) */
+#define PREPARE_WRONG_SET   2                 /* --prepare's end when no assets came out of the set (prepare) */
+#define PREPARE_NO_SET      3                 /* --prepare's end with no --game and no assets */
 #ifdef TMNT_CONSOLE
 #define TITLE               "TMNT"
 #define SETTINGS_FILE       "tmnt.ini"
@@ -122,7 +130,8 @@
 #define FRAME_RATE_DENOMINATOR  (384u * 264u)
 
 #define USAGE "Usage: \"" TITLE "\" [--script FILE [--fast]] [--hashes FILE] [--video-hashes FILE]" \
-	" [--sound-hashes FILE] [--service] [--assets FOLDER or PACK] [--write-pack FILE]"
+	" [--sound-hashes FILE] [--service] [--assets FOLDER or PACK] [--game ROMSET] [--write-pack FILE]; \"" TITLE \
+	"\" --prepare --game ROMSET"
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
@@ -137,6 +146,13 @@ static bool vsync_on;                /* the renderer shows each frame at the scr
 static tmnt_script *script;
 static uint64_t script_frames;
 static bool fast;
+#ifndef TMNT_HANDHELD
+static const char *rom_set_option;    /* --game: the player's ROM set, for the first run (find_assets, prepare) */
+#endif
+#ifdef TMNT_CONSOLE
+static bool launcher_full_screen;     /* full screen for RecompLauncher's Big Picture alone: tmnt.ini keeps its window
+                                         (launcher_big_picture, apply_settings, save_settings; never on a device) */
+#endif
 static FILE *hashes;
 static FILE *video_hashes;
 static FILE *sound_hashes;
@@ -1521,7 +1537,7 @@ static void save_settings(void)
 	fprintf(output, "window_scale=%d\nfull_screen=%d\npixels=%s\ninteger_scale=%d\nwide=%s\nvsync=%d\nvolume=%d\n"
 		"fps=%d\npress_start=%s\nregion=%d\ncoins=%d\ndsw1=%02X\ndsw2=%02X\ndsw3=%02X\nlan_free_play=%d\nname=%s\n",
 		settings->window_scale,
-		settings->full_screen, console_pixel_names[settings->pixels], settings->integer_scale,
+		settings->full_screen && !launcher_full_screen, console_pixel_names[settings->pixels], settings->integer_scale,
 		console_wide_names[settings->wide], settings->vsync, settings->volume, settings->fps,
 		console_press_start_names[settings->press_start], settings->region, settings->coins, settings->dsw[0],
 		settings->dsw[1], settings->dsw[2], settings->lan_free_play, settings->name);
@@ -1624,6 +1640,10 @@ static void apply_settings(void)
 	applied_scale = console_settings.window_scale;
 	applied_full = (int)console_settings.full_screen;
 	applied_wide = console_settings.wide;
+#ifndef TMNT_HANDHELD
+	if (!console_settings.full_screen)
+		launcher_full_screen = false;    /* (a window chosen over Big Picture's full screen: the player's own, kept) */
+#endif
 #ifdef __SWITCH__
 	return;    /* (the window is the Switch's 1280 x 720 screen already. Full screen would make it SDL's desktop mode,
 	              which devkitPro's SDL has 1920 x 1080 always (SWITCH_VideoInit): the picture drawn for 1080p and
@@ -1744,9 +1764,6 @@ static void on_frame_done(void)
 
 /* ---- the start ---- */
 
-/* Where the game keeps what it writes (the first run's assets): beside the executable on Windows; elsewhere the
-   user's own folder for the game (SDL_GetPrefPath: ~/.local/share/TMNT, ~/Library/Application Support/TMNT), as
-   the executable's may not be written. The caller frees it (SDL_free) */
 static char *base_folder(void)
 {
 	const char *base = SDL_GetBasePath();    /* (SDL's own text: a copy of it) */
@@ -1754,6 +1771,30 @@ static char *base_folder(void)
 	return base ? SDL_strdup(base) : NULL;
 }
 
+#ifndef TMNT_HANDHELD
+/* RecompLauncher's folder for what the game writes (RECOMPLAUNCHER_DATA, its {data}: recompdata in the game's folder,
+   made before it starts the game or its setup step), with its separator; NULL when the game is not started by it
+   (sunset-port's). The caller frees it (SDL_free) */
+static char *launcher_folder(void)
+{
+	const char *data = SDL_getenv("RECOMPLAUNCHER_DATA");
+	const size_t length = data ? strlen(data) : 0;
+	char *folder;
+
+	if (length == 0 || (folder = SDL_malloc(length + 2)) == NULL)
+		return NULL;
+	memcpy(folder, data, length + 1);
+	if (data[length - 1] != '/' && data[length - 1] != '\\')
+		memcpy(folder + length, "/", 2);
+	return folder;
+}
+#endif
+
+/* Where the game keeps what it writes (its settings, its controls, its log, the first run's assets): where
+   RecompLauncher says when it starts the game (launcher_folder); else beside the executable on Windows; elsewhere the
+   user's own folder for the game (SDL_GetPrefPath: ~/.local/share/TMNT, ~/Library/Application Support/TMNT), as the
+   executable's may not be written, unless a portable.txt beside the game (beside the .app on macOS) asks for its
+   folder, as on Windows (simpsons-port's); on a device its own folder. The caller frees it (SDL_free) */
 static char *saves_folder(void)
 {
 #ifdef __SWITCH__
@@ -1762,10 +1803,33 @@ static char *saves_folder(void)
 	return SDL_GetPrefPath("", "TMNT");    /* (the app's own folder, its internal storage) */
 #elif defined(SDL_PLATFORM_IOS)
 	return ios_documents();    /* (the app's Documents, the Files app's: the player can see and keep them) */
-#elif defined(_WIN32) || defined(TMNT_HANDHELD)
+#elif defined(TMNT_HANDHELD)
 	return base_folder();    /* (a handheld's: the game's folder on its card) */
 #else
+	char *launcher = launcher_folder();
+#ifndef _WIN32
+	const char *base = SDL_GetBasePath();
+	char beside_app[1100], probe[1200];
+	const char *place = base && app_folder(base, beside_app, sizeof(beside_app)) ? beside_app : base;
+	FILE *portable;
+#endif
+
+	if (launcher)
+		return launcher;
+#ifdef _WIN32
+	return base_folder();
+#else
+	if (place)
+	{
+		snprintf(probe, sizeof(probe), "%s" PORTABLE_FILE, place);
+		if ((portable = fopen(probe, "rb")) != NULL)
+		{
+			fclose(portable);
+			return SDL_strdup(place);
+		}
+	}
 	return SDL_GetPrefPath("", "TMNT");
+#endif
 #endif
 }
 
@@ -2048,8 +2112,8 @@ static bool find_assets(char *found, size_t size)
 #else
 /* The game's assets into 'found': the pack or the folder 'assets' beside the executable (beside the .app on macOS),
    in the folder of what the game keeps or in the current folder; with none (or a folder of another version), the
-   first run's, in the folder of what the game keeps. false when the first run's window was closed before a ROM set
-   came */
+   first run's, in the folder of what the game keeps: from the set --game names, with no window, else first_run's.
+   false when the first run's window was closed before a ROM set came */
 static bool find_assets(char *found, size_t size)
 {
 	const char *base = SDL_GetBasePath();
@@ -2089,7 +2153,17 @@ static bool find_assets(char *found, size_t size)
 	{
 		if (!stale)
 			snprintf(found, size, "%sassets", saves ? saves : (base ? base : ""));
-		ready = first_run(TITLE, base, in_app ? beside_app : NULL, saves, found) != 0;    /* (the ROM set beside it) */
+		if (rom_set_option)
+		{
+			/* (the set --game names: what is wrong with it said, and the window asks for one) */
+			const char *failed = game_assets_extract(rom_set_option, found);
+
+			ready = failed == NULL;
+			if (failed)
+				fprintf(stderr, "%s: %s\n", rom_set_option, failed);
+		}
+		if (!ready)
+			ready = first_run(TITLE, base, in_app ? beside_app : NULL, saves, found) != 0;    /* (the ROM set beside it) */
 	}
 	SDL_free(saves);
 	return ready;
@@ -2136,6 +2210,71 @@ static void fail(const char *message)
 	exit(1);
 }
 
+#ifndef TMNT_HANDHELD
+/* RecompLauncher's Big Picture, its full-screen view for a controller and the couch, starts the game (its
+   RECOMPLAUNCHER_MODE): the game full screen too, as players there expect (simpsons-port's). Not in a scripted run */
+static bool launcher_big_picture(bool scripted)
+{
+	const char *mode = SDL_getenv("RECOMPLAUNCHER_MODE");
+
+	return !scripted && mode && strcmp(mode, "bigpicture") == 0;
+}
+
+/* --prepare --game=SET (or --game SET): RecompLauncher's setup step (recomplauncher.json's prepare). The assets taken
+   out of the ROM set SET into the folder 'assets' of what the game keeps (saves_folder: the launcher's {data}), with no
+   window and before SDL starts, how far it is on the standard output as the launcher reads it ("progress 0.3 ...")
+   (sunset-port's). 0 when the assets are there (taken out now, or already this version's: a new release of the game
+   runs it again); PREPARE_NO_SET without --game and no assets; PREPARE_WRONG_SET when none came out of SET, said in
+   the launcher's "wrong-input game" line */
+static int prepare(int argc, char **argv)
+{
+	const char *given = NULL, *failed;
+	char *saves = saves_folder();
+	char folder[1100], layout[1200];
+
+	for (int index = 1; index < argc; index++)
+		if (strcmp(argv[index], "--game") == 0 && index + 1 < argc)
+			given = argv[++index];
+		else if (strncmp(argv[index], "--game=", 7) == 0)
+			given = argv[index] + 7;
+	snprintf(folder, sizeof(folder), "%sassets", saves ? saves : "");
+	SDL_free(saves);
+	printf("progress 0.1 Looking for the game's assets\n");
+	fflush(stdout);
+	snprintf(layout, sizeof(layout), "%s/data/layout.txt", folder);
+	if (exists(layout) && !assets_of_another_version(folder))
+	{
+		printf("progress 1 Already built\n");
+		return 0;
+	}
+	if (!given || !given[0])
+	{
+		printf("--prepare takes the ROM set: --game=tmnt.zip\n");
+		return PREPARE_NO_SET;
+	}
+	if (!SDL_GetPathInfo(given, NULL))
+	{
+		printf("wrong-input game There is no file or folder at %s. Pick MAME's tmnt set (World 4 Players): tmnt.zip or the"
+			" folder with its files.\n", given);
+		return PREPARE_WRONG_SET;
+	}
+	printf("progress 0.3 Taking the graphics and sounds out of the ROM set\n");
+	fflush(stdout);
+	if ((failed = game_assets_extract(given, folder)) != NULL)
+	{
+		/* (first_run.c's words, which start in lowercase: a file of the set missing says it is not the set) */
+		if (strncmp(failed, "no ", 3) == 0)
+			printf("wrong-input game Not the set: %s", failed);
+		else
+			printf("wrong-input game %c%s", SDL_toupper((unsigned char)failed[0]), failed + 1);
+		printf(". Pick MAME's tmnt set (World 4 Players): tmnt.zip or the folder with its files.\n");
+		return PREPARE_WRONG_SET;
+	}
+	printf("progress 1 The graphics and sounds are ready\n");
+	return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	char assets_path[1100];
@@ -2146,6 +2285,11 @@ int main(int argc, char **argv)
 	char message[1200];
 	int scale = WINDOW_SCALE;
 
+#ifndef TMNT_HANDHELD
+	for (int index = 1; index < argc; index++)
+		if (strcmp(argv[index], "--prepare") == 0)
+			return prepare(argc, argv);    /* (no window, no SDL: the assets alone) */
+#endif
 	for (int index = 1; index < argc; index++)
 	{
 		if (strcmp(argv[index], "--script") == 0 && index + 1 < argc)
@@ -2162,6 +2306,12 @@ int main(int argc, char **argv)
 			service = true;
 		else if (strcmp(argv[index], "--assets") == 0 && index + 1 < argc)
 			assets = argv[++index];
+#ifndef TMNT_HANDHELD
+		else if (strcmp(argv[index], "--game") == 0 && index + 1 < argc)
+			rom_set_option = argv[++index];
+		else if (strncmp(argv[index], "--game=", 7) == 0)
+			rom_set_option = argv[index] + 7;
+#endif
 		else if (strcmp(argv[index], "--write-pack") == 0 && index + 1 < argc)
 			pack_path = argv[++index];
 		else
@@ -2212,6 +2362,13 @@ int main(int argc, char **argv)
 		snprintf(controls_path, sizeof(controls_path), "%s" CONTROLS_FILE, saves ? saves : "");
 		SDL_free(saves);
 		load_settings();
+#ifndef TMNT_HANDHELD
+		if (launcher_big_picture(script_path != NULL) && !console_settings.full_screen)
+		{
+			console_settings.full_screen = true;    /* (this time: tmnt.ini keeps its window, save_settings) */
+			launcher_full_screen = true;
+		}
+#endif
 		controls_open(controls_path);
 		scale = console_settings.window_scale;
 #ifdef TMNT_HANDHELD
@@ -2322,6 +2479,10 @@ int main(int argc, char **argv)
 		fail(message);
 	}
 	SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+#if !defined(TMNT_CONSOLE) && !defined(TMNT_HANDHELD)
+	if (launcher_big_picture(script_path != NULL))
+		SDL_SetWindowFullscreen(window, true);    /* (TMNT's: its settings, above) */
+#endif
 #ifdef TMNT_TOUCH
 	{
 #ifdef __ANDROID__
