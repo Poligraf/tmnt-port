@@ -33,6 +33,27 @@ static const char *const control_names[CONTROLS] = {
 /* MAME's keys for the four players: player 1 the arrows, Z or Left Ctrl attack, X or Left Alt jump, Enter or 1;
    player 2 R F D G, A, S, 2; player 3 I K J L, Right Ctrl, Right Shift, 3; player 4 the keypad's 8 2 4 6, 0 and its
    point, 4. SPECIAL (attack and jump at once) beside them: C for player 1, Q for player 2 */
+#ifdef TMNT_PANDORY_KEYS
+/* The Pandory DX's keys (main.c's pandory_keys): player 1 the arrows, A attack, B jump, C special (both at once), 1
+   START; player 2 PageUp, PageDown, Home, End, K attack, L jump, M special, 2 START. No keys for players 3 and 4 (the
+   letters are player 2's) */
+static const SDL_Scancode default_keys[CONTROL_PLAYERS][CONTROLS][CONTROL_KEYS] = {
+	{
+		[CONTROL_UP] = { SDL_SCANCODE_UP }, [CONTROL_DOWN] = { SDL_SCANCODE_DOWN },
+		[CONTROL_LEFT] = { SDL_SCANCODE_LEFT }, [CONTROL_RIGHT] = { SDL_SCANCODE_RIGHT },
+		[CONTROL_ATTACK] = { SDL_SCANCODE_A }, [CONTROL_JUMP] = { SDL_SCANCODE_B }, [CONTROL_SPECIAL] = { SDL_SCANCODE_C },
+		[CONTROL_START] = { SDL_SCANCODE_1, SDL_SCANCODE_RETURN },
+	},
+	{
+		[CONTROL_UP] = { SDL_SCANCODE_PAGEUP }, [CONTROL_DOWN] = { SDL_SCANCODE_PAGEDOWN },
+		[CONTROL_LEFT] = { SDL_SCANCODE_HOME }, [CONTROL_RIGHT] = { SDL_SCANCODE_END },
+		[CONTROL_ATTACK] = { SDL_SCANCODE_K }, [CONTROL_JUMP] = { SDL_SCANCODE_L }, [CONTROL_SPECIAL] = { SDL_SCANCODE_M },
+		[CONTROL_START] = { SDL_SCANCODE_2 },
+	},
+	{ { 0 } },
+	{ { 0 } },
+};
+#else
 static const SDL_Scancode default_keys[CONTROL_PLAYERS][CONTROLS][CONTROL_KEYS] = {
 	{
 		[CONTROL_UP] = { SDL_SCANCODE_UP }, [CONTROL_DOWN] = { SDL_SCANCODE_DOWN },
@@ -59,6 +80,7 @@ static const SDL_Scancode default_keys[CONTROL_PLAYERS][CONTROLS][CONTROL_KEYS] 
 		[CONTROL_START] = { SDL_SCANCODE_4 },
 	},
 };
+#endif
 
 /* (a control with one button: none is SDL_CONTROLLER_BUTTON_INVALID, not 0, which is A) */
 #define ONE_BUTTON(first)  { first, NO_BUTTON, NO_BUTTON }

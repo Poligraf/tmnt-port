@@ -62,7 +62,7 @@ typedef struct
 	uint64_t made;              /* samples made so far */
 	float last[2];              /* the last sample taken out, for the mix */
 	float *taken;               /* the frame's, taken out */
-	size_t taken_count;
+	size_t taken_count, taken_capacity;
 } samples;
 
 static samples g_fm_samples = { .outputs = 2 }, g_pcm_samples = { .outputs = 2 }, g_speech_samples = { .outputs = 1 },
@@ -365,6 +365,15 @@ static uint64_t g_source_hashes[4];
 static int16_t *g_mix;
 static size_t g_mix_count, g_mix_capacity;
 
+/* The frames' hashes are for the tests (--sound-hashes): a player's game can leave them out, as FNV-1a, a 64-bit
+   product a byte, is slow on a 32-bit ARM */
+static bool g_hashing = true;
+
+void tmnt_sound_set_hashing(bool on)
+{
+	g_hashing = on;
+}
+
 static uint64_t hash_bytes(const void *data, size_t size, uint64_t hash)
 {
 	const uint8_t *bytes = (const uint8_t *)data;
@@ -381,19 +390,23 @@ static uint64_t take(samples *source, uint64_t due, uint64_t hash)
 	const uint64_t wanted = due - source->first;
 	const size_t count = (size_t)(wanted < available ? wanted : available) * (size_t)source->outputs;
 
-	free(source->taken);
-	source->taken = (float *)malloc((count ? count : 1) * sizeof(float));
-	if (!source->taken)
+	if (source->taken_capacity < count + 1)
 	{
-		fprintf(stderr, "The sound board ran out of memory for its samples\n");
-		exit(3);
+		/* (kept from frame to frame: a frame's samples are about the same number) */
+		source->taken_capacity = count + count / 2 + 256;
+		source->taken = (float *)realloc(source->taken, source->taken_capacity * sizeof(float));
+		if (!source->taken)
+		{
+			fprintf(stderr, "The sound board ran out of memory for its samples\n");
+			exit(3);
+		}
 	}
 	memcpy(source->taken, source->data, count * sizeof(float));
 	source->taken_count = count;
 	memmove(source->data, source->data + count, (source->count - count) * sizeof(float));
 	source->count -= count;
 	source->first += count / (size_t)source->outputs;
-	return hash_bytes(source->taken, count * sizeof(float), hash);
+	return g_hashing ? hash_bytes(source->taken, count * sizeof(float), hash) : hash;
 }
 
 /* a source's value at sample 'index' of what was taken (from 'first' on), or the one before it */
@@ -419,6 +432,75 @@ static int16_t clamp16(int value)
 	return (int16_t)(value < -32768 ? -32768 : value > 32767 ? 32767 : value);
 }
 
+/* sample_at(sample * FM_RATE.den, source) for the YM2151's samples one after the other, without a 64-bit division
+   each: the quotient and the remainder of the product by (the sound clock x the source's den), moved on by the
+   same of one sample's step (every number but the first product fits 32 bits) */
+typedef struct
+{
+	uint64_t index;
+	uint32_t remainder, modulus, step_whole, step_remainder;
+} cursor;
+
+static void cursor_start(cursor *into, uint64_t fm_sample, rate source)
+{
+	const uint32_t step = FM_RATE.den * source.num, modulus = TMNT_SOUND_CLOCK * source.den;
+	const uint64_t product = fm_sample * step;
+
+	into->index = product / modulus;
+	into->remainder = (uint32_t)(product % modulus);
+	into->modulus = modulus;
+	into->step_whole = step / modulus;
+	into->step_remainder = step % modulus;
+}
+
+static void cursor_next(cursor *at)
+{
+	at->index += at->step_whole;
+	at->remainder += at->step_remainder;
+	if (at->remainder >= at->modulus)
+	{
+		at->remainder -= at->modulus;
+		at->index++;
+	}
+}
+
+/* the mix, at the YM2151's rate (tmnt.cpp's routes to its one speaker): the samples taken for the frame, each source
+   from its sample number 'first' */
+static void mix_taken(uint64_t fm_first, uint64_t pcm_first, uint64_t speech_first, uint64_t title_first)
+{
+	cursor pcm, speech, title;
+
+	g_mix_count = 0;
+	if (g_mix_capacity < g_fm_samples.taken_count / 2)
+	{
+		g_mix_capacity = g_fm_samples.taken_count / 2 + 1024;
+		g_mix = (int16_t *)realloc(g_mix, g_mix_capacity * sizeof(int16_t));
+		if (!g_mix)
+		{
+			fprintf(stderr, "The sound board ran out of memory for its samples\n");
+			exit(3);
+		}
+	}
+	cursor_start(&pcm, fm_first, PCM_RATE);
+	cursor_start(&speech, fm_first, SPEECH_RATE);
+	cursor_start(&title, fm_first, TITLE_RATE);
+	for (size_t index = 0; index < g_fm_samples.taken_count / 2; index++)
+	{
+		const float mixed = 0.40f * (g_fm_samples.taken[index * 2] + g_fm_samples.taken[index * 2 + 1])
+			+ 0.15f * (value_at(&g_pcm_samples, pcm_first, pcm.index, 0) + value_at(&g_pcm_samples, pcm_first, pcm.index, 1))
+			+ 0.30f * value_at(&g_speech_samples, speech_first, speech.index, 0)
+			+ 0.25f * value_at(&g_title_samples, title_first, title.index, 0);
+
+		g_mix[g_mix_count++] = clamp16((int)(mixed * 32768.0f));
+		cursor_next(&pcm);
+		cursor_next(&speech);
+		cursor_next(&title);
+	}
+	remember_last(&g_pcm_samples);
+	remember_last(&g_speech_samples);
+	remember_last(&g_title_samples);
+}
+
 void tmnt_sound_end_frame(uint64_t time)
 {
 	const uint64_t cycle = sound_z80_time(time);
@@ -439,37 +521,15 @@ void tmnt_sound_end_frame(uint64_t time)
 	hash = take(&g_pcm_samples, samples_before(cycle, PCM_RATE), hash);
 	hash = take(&g_speech_samples, samples_before(cycle, SPEECH_RATE), hash);
 	g_frame_samples_hash = take(&g_title_samples, samples_before(cycle, TITLE_RATE), hash);
-	g_source_hashes[0] = hash_bytes(g_fm_samples.taken, g_fm_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
-	g_source_hashes[1] = hash_bytes(g_pcm_samples.taken, g_pcm_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
-	g_source_hashes[2] = hash_bytes(g_speech_samples.taken, g_speech_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
-	g_source_hashes[3] = hash_bytes(g_title_samples.taken, g_title_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
-
-	/* the mix, at the YM2151's rate (tmnt.cpp's routes to its one speaker) */
-	g_mix_count = 0;
-	if (g_mix_capacity < g_fm_samples.taken_count / 2)
+	if (g_hashing)
 	{
-		g_mix_capacity = g_fm_samples.taken_count / 2 + 1024;
-		g_mix = (int16_t *)realloc(g_mix, g_mix_capacity * sizeof(int16_t));
-		if (!g_mix)
-		{
-			fprintf(stderr, "The sound board ran out of memory for its samples\n");
-			exit(3);
-		}
+		g_source_hashes[0] = hash_bytes(g_fm_samples.taken, g_fm_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
+		g_source_hashes[1] = hash_bytes(g_pcm_samples.taken, g_pcm_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
+		g_source_hashes[2] = hash_bytes(g_speech_samples.taken, g_speech_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
+		g_source_hashes[3] = hash_bytes(g_title_samples.taken, g_title_samples.taken_count * sizeof(float), 0xcbf29ce484222325ull);
 	}
-	for (size_t index = 0; index < g_fm_samples.taken_count / 2; index++)
-	{
-		const uint64_t at = (fm_first + index) * FM_RATE.den;    /* the Z80 cycle this sample starts at */
-		const uint64_t pcm = sample_at(at, PCM_RATE);
-		const float mixed = 0.40f * (g_fm_samples.taken[index * 2] + g_fm_samples.taken[index * 2 + 1])
-			+ 0.15f * (value_at(&g_pcm_samples, pcm_first, pcm, 0) + value_at(&g_pcm_samples, pcm_first, pcm, 1))
-			+ 0.30f * value_at(&g_speech_samples, speech_first, sample_at(at, SPEECH_RATE), 0)
-			+ 0.25f * value_at(&g_title_samples, title_first, sample_at(at, TITLE_RATE), 0);
 
-		g_mix[g_mix_count++] = clamp16((int)(mixed * 32768.0f));
-	}
-	remember_last(&g_pcm_samples);
-	remember_last(&g_speech_samples);
-	remember_last(&g_title_samples);
+	mix_taken(fm_first, pcm_first, speech_first, title_first);
 }
 
 uint64_t tmnt_sound_samples_hash(void)

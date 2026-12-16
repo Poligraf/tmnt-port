@@ -45,6 +45,10 @@ void tmnt_video_vblank_start(tmnt_frame *frame);
 /* FNV-1a hash of a frame's pixels (red, green, blue of each), as kref's --video-hashes */
 uint64_t tmnt_video_hash(const tmnt_frame *frame);
 
+/* NEON for the tile layers' whole rows of 8 pixels, on an ARM that has it (on until told: the pixels are the same
+   either way, and the ports' TMNT_NEON=0 makes the scalar code run, to see which is the faster on a device) */
+void tmnt_video_set_neon(bool on);
+
 /* A wider picture, for a port's WIDE (the console's; the arcade's is always none): 'left' and 'right' columns more
    at each side of the board's 320 (their sum up to TMNT_VIDEO_MAX_MORE, the left up to TMNT_VIDEO_MAX_LEFT), the
    layers' maps and the sprites drawn there too, from the next frame drawn on. The frame above stays the board's

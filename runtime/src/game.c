@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 static tmnt_frame g_frame;
 static bool g_draw;
@@ -38,10 +39,47 @@ static void vblank_end(void)
 		tmnt_video_vblank_end();
 }
 
+static bool g_skip_video;
+
+void game_skip_video(bool skip)
+{
+	g_skip_video = skip;
+}
+
+static bool g_profile;
+static uint64_t g_profile_video_ns;
+
+static uint64_t clock_ns(void)
+{
+	struct timespec now;
+
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+}
+
+void game_profile(bool on)
+{
+	g_profile = on;
+}
+
+uint64_t game_profile_video_ns(void)
+{
+	const uint64_t taken = g_profile_video_ns;
+
+	g_profile_video_ns = 0;
+	return taken;
+}
+
 static void vblank_start(void)
 {
 	if (g_draw)
-		tmnt_video_vblank_start(&g_frame);
+	{
+		const uint64_t start = g_profile ? clock_ns() : 0;
+
+		tmnt_video_vblank_start(g_skip_video ? NULL : &g_frame);    /* (NULL: the board's state as ever, no picture) */
+		if (g_profile)
+			g_profile_video_ns += clock_ns() - start;
+	}
 }
 
 const char *game_load(const char *place)

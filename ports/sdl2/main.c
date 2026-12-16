@@ -70,6 +70,7 @@
 #endif
 
 #include <SDL.h>
+#include "sdl_compat.h"
 #if defined(__APPLE__) && defined(TMNT_CONSOLE)
 #include <SDL_syswm.h>
 #include <objc/message.h>  /* (mac_full_screen: the window's NSWindow) */
@@ -112,6 +113,29 @@
 #endif
 #define SHOWN_WIDTH         (TMNT_VIDEO_WIDTH - SHOWN_LEFT)
 #define PLAYERS             4
+
+#ifdef TMNT_PANDORY_KEYS
+/* The Pandory DX's keys: player 1 the arrows, A attack, B jump, C special (D to F spare), 1 START, I select; player 2
+   PageUp, PageDown, Home, End, K attack, L jump, M special (N to P spare), 2 START, 9 select (the keys' scancodes 12 and 38). SELECT is never needed: the console
+   version pauses with START and goes back with JUMP, and TMNT Arcade takes START as its COIN too (a cabinet without
+   a select button) */
+typedef struct
+{
+	SDL_Scancode up, down, left, right, attack, jump, special, start, select;
+} pandory_key_set;
+
+static const pandory_key_set pandory_keys[2] = {
+	{ SDL_SCANCODE_UP, SDL_SCANCODE_DOWN, SDL_SCANCODE_LEFT, SDL_SCANCODE_RIGHT, SDL_SCANCODE_A, SDL_SCANCODE_B,
+		SDL_SCANCODE_C, SDL_SCANCODE_1, SDL_SCANCODE_I },
+	{ SDL_SCANCODE_PAGEUP, SDL_SCANCODE_PAGEDOWN, SDL_SCANCODE_HOME, SDL_SCANCODE_END, SDL_SCANCODE_K,
+		SDL_SCANCODE_L, SDL_SCANCODE_M, SDL_SCANCODE_2, SDL_SCANCODE_9 },
+};
+
+static bool pandory_select(SDL_Scancode scancode)
+{
+	return scancode == pandory_keys[0].select || scancode == pandory_keys[1].select;
+}
+#endif
 #define WINDOW_SCALE        3
 #define STICK_DEAD_ZONE     8000
 #define QUEUE_FRAMES_MAX    6          /* sound queued beyond this many frames is dropped */
@@ -327,7 +351,10 @@ static const prompt button_prompts[] = {
 	{ SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 18, 7, 1 }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 18, 8, 1 },
 	{ CONTROL_LEFT_TRIGGER, 18, 9, 1 }, { CONTROL_RIGHT_TRIGGER, 18, 10, 1 },
 	{ SDL_CONTROLLER_BUTTON_LEFTSTICK, 12, 16, 1 }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, 14, 16, 1 },
-	{ SDL_CONTROLLER_BUTTON_GUIDE, 18, 2, 1 }, { SDL_CONTROLLER_BUTTON_MISC1, 18, 6, 1 },
+	{ SDL_CONTROLLER_BUTTON_GUIDE, 18, 2, 1 },
+#ifndef TMNT_NO_MISC1_BUTTON
+	{ SDL_CONTROLLER_BUTTON_MISC1, 18, 6, 1 },
+#endif
 };
 
 #define PROMPT_SIZE  16
@@ -476,6 +503,65 @@ static void follow_screen(int width, int height)
 }
 #endif
 
+/* The frame's texture, linear or nearest. Before SDL 2.0.12 (the Pandory DX's is 2.0.7) a texture's filter is
+   fixed as it is made, so a change of it makes the texture again (its picture is the next frame's) */
+static bool frame_linear;
+
+static SDL_Texture *frame_texture(bool linear)
+{
+#ifdef TMNT_CONSOLE
+	const int width = TMNT_VIDEO_MAX_WIDTH;    /* (WIDE's frames at its left) */
+#else
+	const int width = TMNT_VIDEO_WIDTH;
+#endif
+	SDL_Texture *made = renderer ? tmnt_create_texture(renderer, SDL_PIXELFORMAT_XRGB8888,
+		SDL_TEXTUREACCESS_STREAMING, width, TMNT_VIDEO_HEIGHT, linear ? SDL_TRUE : SDL_FALSE) : NULL;
+
+	if (made)
+		frame_linear = linear;
+	return made;
+}
+
+static void set_frame_filter(bool linear)
+{
+	if (linear == frame_linear)
+		return;
+#ifdef TMNT_SCALE_BY_HINT
+	{
+		SDL_Texture *made = frame_texture(linear);
+
+		if (made)
+		{
+			SDL_DestroyTexture(texture);
+			texture = made;
+		}
+	}
+#else
+	SDL_SetTextureScaleMode(texture, linear ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+	frame_linear = linear;
+#endif
+}
+
+#ifdef TMNT_PANDORY_SCALE
+/* The picture's size on the Pandory DX: TMNT_PANDORY_SCALE times the board's (1: 320 x 224, centred), or the
+   environment's TMNT_SCALE (the launcher's: 2, 3 ..., 0 for the whole screen). The smaller the picture the less each
+   frame costs where SDL has only its software renderer, which scales on the CPU */
+static double picture_scale_cap(void)
+{
+	static double cap = -1;
+
+	if (cap < 0)
+	{
+		const char *text = getenv("TMNT_SCALE");
+
+		cap = text && *text ? atof(text) : TMNT_PANDORY_SCALE;
+		if (cap < 0)
+			cap = 0;
+	}
+	return cap;
+}
+#endif
+
 static void present(void)
 {
 	const int kind = pixels_kind();
@@ -494,6 +580,10 @@ static void present(void)
 	if (console_settings.integer_scale && scale >= 1.0)
 		scale = floor(scale);    /* (OPTIONS > VIDEO > INTEGER SCALE: every pixel of the game's the same size) */
 #endif
+#ifdef TMNT_PANDORY_SCALE
+	if (picture_scale_cap() > 0 && scale > picture_scale_cap())
+		scale = picture_scale_cap();
+#endif
 	frame.w = (int)(view * scale);
 	frame.h = (int)(TMNT_VIDEO_HEIGHT * scale);
 	frame.x = (out_width - frame.w) / 2;
@@ -504,7 +594,7 @@ static void present(void)
 	shown = frame;
 	shown.w = (int)(source.w * scale);
 	shown.x = (out_width - shown.w) / 2;
-	SDL_SetTextureScaleMode(texture, kind == 2 ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+	set_frame_filter(kind == 2);
 	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 	SDL_RenderClear(renderer);
 	if (kind == 1 || kind == 3)
@@ -516,11 +606,9 @@ static void present(void)
 		{
 			if (scaled)
 				SDL_DestroyTexture(scaled);
-			scaled = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
-				source.w * times, TMNT_VIDEO_HEIGHT * times);
+			scaled = tmnt_create_texture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
+				source.w * times, TMNT_VIDEO_HEIGHT * times, SDL_TRUE);
 			scaled_width = source.w;
-			if (scaled)
-				SDL_SetTextureScaleMode(scaled, SDL_ScaleModeLinear);
 			scaled_times = times;
 		}
 		if (scaled)
@@ -607,17 +695,32 @@ static void upload_picture(const console_picture *shown_picture)
 }
 #endif
 
+/* TMNT_PROFILE's parts of the picture: its copy and overlays, the texture's upload, SDL's present */
+static bool picture_timed;
+static uint64_t picture_prep, picture_upload, picture_present;
+
 static void show_frame(void)
 {
+	uint64_t t0 = picture_timed ? SDL_GetPerformanceCounter() : 0, t1, t2;
+
 #ifdef TMNT_CONSOLE
 	take_frame(&picture);
 	console_overlay(&picture);
 	draw_controls(&picture);    /* (OPTIONS > CONTROLS: the keys' and buttons' pictures) */
+	t1 = picture_timed ? SDL_GetPerformanceCounter() : 0;
 	upload_picture(&picture);
 #else
+	t1 = t0;
 	SDL_UpdateTexture(texture, NULL, game_frame()->pixels, TMNT_VIDEO_WIDTH * (int)sizeof(uint32_t));
 #endif
+	t2 = picture_timed ? SDL_GetPerformanceCounter() : 0;
 	present();
+	if (picture_timed)
+	{
+		picture_prep += t1 - t0;
+		picture_upload += t2 - t1;
+		picture_present += SDL_GetPerformanceCounter() - t2;
+	}
 }
 
 #if defined(__APPLE__) && defined(TMNT_CONSOLE)
@@ -707,14 +810,19 @@ static void queue_sound(void)
 	if (SDL_GetQueuedAudioSize(audio) > QUEUE_FRAMES_MAX * count * sizeof(int16_t))
 		return;
 #ifdef TMNT_CONSOLE
-	if (console_settings.volume != 5)
+#define SOUND_VOLUME console_settings.volume
+#elif defined(TMNT_PANDORY_VOLUME)
+#define SOUND_VOLUME TMNT_PANDORY_VOLUME    /* (TMNT Arcade has no OPTIONS: the Pandory's volume, fixed) */
+#endif
+#ifdef SOUND_VOLUME
+	if (SOUND_VOLUME != 5)
 	{
 		static int16_t loud[8192];
 		const size_t taken = count < sizeof(loud) / sizeof(loud[0]) ? count : sizeof(loud) / sizeof(loud[0]);
 
 		for (size_t index = 0; index < taken; index++)
 		{
-			const int value = samples[index] * console_settings.volume / 5;
+			const int value = samples[index] * SOUND_VOLUME / 5;
 
 			loud[index] = (int16_t)(value > 32767 ? 32767 : (value < -32768 ? -32768 : value));
 		}
@@ -773,7 +881,9 @@ static void bind_button(SDL_JoystickID which, SDL_GameControllerButton button)
 #ifdef TMNT_HANDHELD_KEYS
 /* Anbernic's H700 handhelds: their buttons, a joystick SDL 2.0.12 (the stock firmware's) does not know, as a game
    controller's (outrunners-port's mapping); MENU, its button 8, leaves the game as the firmware's other games */
-#define HANDHELD_MENU_BUTTON 8
+#ifndef HANDHELD_MENU_BUTTON
+#define HANDHELD_MENU_BUTTON 8    /* (-DHANDHELD_MENU_BUTTON=n on the compiler's line: another device's) */
+#endif
 
 static const char *const device_mappings[] = {
 	"19000000010000000100000000010000,ANBERNIC-keys,a:b0,b:b1,x:b3,y:b2,leftshoulder:b4,rightshoulder:b10,"
@@ -1061,6 +1171,14 @@ static void read_events(void)
 				}
 				if (!(event.key.keysym.mod & KMOD_ALT))    /* (Alt+Enter: the full screen alone) */
 					action_key(event.key.keysym.sym);
+#ifdef TMNT_PANDORY_KEYS
+				if (pandory_select(event.key.keysym.scancode))
+				{
+					actions_pressed |= ACTION_BIT(ACTION_BACK);    /* (select: Escape's) */
+					if (console_can_pause() || console_lan_playing())
+						pause_requested = true;
+				}
+#endif
 				if ((event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_AC_BACK)
 					&& (console_can_pause() || console_lan_playing()))
 					pause_requested = true;    /* (a LAN game's: out of it, console_lan_quit; Android's back too) */
@@ -1204,7 +1322,7 @@ static void read_controls(void)
 /* TMNT's LAN game: this device's player's controls (player 1's keys and game controller) and START go to the network,
    and every player's come back onto the board (console_lan_frame); till they have come, the game holds: the last
    picture again (WAITING FOR its device's name, after a third of a second), the events read, the pace kept */
-static void wait_for_frame(void);
+static bool wait_for_frame(void);
 static void show_frame(void);
 
 static void lan_controls(void)
@@ -1256,6 +1374,10 @@ static uint32_t pause_events(void)
 			case SDL_KEYDOWN:
 				if (event.key.repeat)
 					break;
+#ifdef TMNT_PANDORY_KEYS
+				if (pandory_select(event.key.keysym.scancode))
+					pressed |= PAUSE_BACK;
+#endif
 				switch (event.key.keysym.sym)
 				{
 					case SDLK_UP: pressed |= ACTION_BIT(ACTION_UP); break;
@@ -1398,6 +1520,20 @@ static void read_controls(void)
 			jump |= keys[SDL_SCANCODE_X] || keys[SDL_SCANCODE_LALT];
 			special |= keys[SDL_SCANCODE_C] != 0;
 		}
+#ifdef TMNT_PANDORY_KEYS
+		if (player < 2)    /* (the cabinet's keys, players 1 and 2: pandory_keys) */
+		{
+			const pandory_key_set *set = &pandory_keys[player];
+
+			left |= keys[set->left] != 0;
+			right |= keys[set->right] != 0;
+			up |= keys[set->up] != 0;
+			down |= keys[set->down] != 0;
+			attack |= keys[set->attack] != 0;
+			jump |= keys[set->jump] != 0;
+			special |= keys[set->special] != 0;
+		}
+#endif
 		attack |= special;
 		jump |= special;
 		pressed |= left ? TMNT_LEFT : 0;
@@ -1411,14 +1547,22 @@ static void read_controls(void)
 			pressed |= touch_controls();
 #endif
 		tmnt_board.players[player] = (uint8_t)~pressed;
-		if (keys[SDL_SCANCODE_5 + player] || button(pad, SDL_CONTROLLER_BUTTON_BACK))
+		if (keys[SDL_SCANCODE_5 + player] || button(pad, SDL_CONTROLLER_BUTTON_BACK)
+#ifdef TMNT_PANDORY_KEYS
+			|| (player < 2 && (keys[pandory_keys[player].select] || keys[pandory_keys[player].start]))    /* (START: COIN too) */
+#endif
+			)
 			coins &= (uint8_t)~(TMNT_COIN1 << player);
 #ifdef TMNT_TOUCH
 		if (player == 0 && touch_start())
 			coins &= (uint8_t)~TMNT_COIN1;    /* (TMNT Arcade's touch screen: COIN) */
 #endif
 	}
+#ifdef TMNT_PANDORY_KEYS
+	if (keys[SDL_SCANCODE_F2])    /* (MAME's service key: 9 is player 2's select here) */
+#else
 	if (keys[SDL_SCANCODE_9])
+#endif
 		coins &= (uint8_t)~TMNT_SERVICE1;
 	tmnt_board.coins = coins;
 }
@@ -1556,15 +1700,18 @@ static void apply_settings(void)
 
 /* ---- the frames ---- */
 
-static void wait_for_frame(void)
+/* Waits for the frame's time. True where the frame was late by more than half a frame (nothing to wait for) */
+static bool wait_for_frame(void)
 {
 	const uint64_t frequency = SDL_GetPerformanceFrequency();
 	const uint64_t period = frequency * FRAME_RATE_DENOMINATOR / FRAME_RATE_NUMERATOR;
 	uint64_t now = SDL_GetPerformanceCounter();
+	bool late;
 
 	if (next_frame == 0 || now > next_frame + 4 * period)
 		next_frame = now;    /* (behind by more than a few frames: the pace starts again from here) */
 	next_frame += period;
+	late = now > next_frame + period / 2;
 	while ((now = SDL_GetPerformanceCounter()) < next_frame)
 	{
 		const uint64_t left_ms = (next_frame - now) * 1000 / frequency;
@@ -1572,12 +1719,108 @@ static void wait_for_frame(void)
 		if (left_ms > 1)
 			SDL_Delay((Uint32)(left_ms - 1));
 	}
+	return late;
 }
 
 #define FAST_FORWARD_SHOWN  8u
 
+/* TMNT_PROFILE=1 in the environment: every PROFILE_FRAMES frames the log (stderr) says where a frame's time went, in
+   milliseconds a frame: the game (its 68000 program and the video: 'video' of it), the sound board, the sound's
+   mix, the picture (its copy, upload and SDL's present, which waits for the screen's refresh) and the wait for the
+   frame's time. The frame's work is the sum of the first four, and 'wait' what the machine had left */
+#define PROFILE_FRAMES 120
+static struct
+{
+	int state;    /* 0 not asked yet, 1 on, -1 off */
+	uint64_t after_wait, game, sound, mix, show, wait, began;
+	int frames, skipped;
+} profile;
+
+static uint64_t profile_now(void)
+{
+	return profile.state > 0 ? SDL_GetPerformanceCounter() : 0;
+}
+
+static void profile_restart(uint64_t at)
+{
+	profile.game = profile.sound = profile.mix = profile.show = profile.wait = 0;
+	picture_prep = picture_upload = picture_present = 0;
+	profile.frames = profile.skipped = 0;
+	profile.began = profile.after_wait = at;
+	(void)game_profile_video_ns();
+}
+
+static void profile_frame_done(uint64_t entered, uint64_t sound_done, uint64_t mix_done, uint64_t show_done,
+	uint64_t wait_started, uint64_t waited, bool skipped)
+{
+	const uint64_t frequency = SDL_GetPerformanceFrequency();
+	const double to_ms = 1000.0 / (double)frequency;
+
+	if (!profile.began || wait_started - show_done > frequency / 10)
+	{
+		profile_restart(waited);    /* (the first frame, or a pause or a menu in the frame: not a frame's work) */
+		return;
+	}
+	profile.game += entered - profile.after_wait;
+	profile.sound += sound_done - entered;
+	profile.mix += mix_done - sound_done;
+	profile.show += show_done - mix_done;
+	profile.wait += waited - wait_started;
+	profile.frames++;
+	profile.skipped += skipped ? 1 : 0;
+	profile.after_wait = waited;
+	if (profile.frames >= PROFILE_FRAMES)
+	{
+		const double frames = profile.frames;
+		const uint64_t video_ns = game_profile_video_ns();
+
+		fprintf(stderr, "profile: %.1f fps | game %.2f (video %.2f) sound %.2f mix %.2f picture %.2f (prep %.2f upload %.2f "
+			"present %.2f) | wait %.2f ms a frame | %d of %d pictures skipped\n",
+			frames / ((double)(waited - profile.began) / (double)frequency),
+			(double)profile.game * to_ms / frames, (double)video_ns / 1e6 / frames, (double)profile.sound * to_ms / frames,
+			(double)profile.mix * to_ms / frames, (double)profile.show * to_ms / frames,
+			(double)picture_prep * to_ms / frames, (double)picture_upload * to_ms / frames,
+			(double)picture_present * to_ms / frames, (double)profile.wait * to_ms / frames, profile.skipped,
+			profile.frames);
+		profile_restart(waited);
+	}
+}
+
+/* A port that is late by more than half a frame draws no picture in the next frame (and shows the one before), never
+   two frames in a row: the game and its sound go on at their own pace and catch up, where they would run slow.
+   TMNT_FRAMESKIP=0 in the environment turns it off */
+static bool video_skipped;    /* (the frame that has just been made had no picture drawn) */
+
+#ifdef TMNT_PANDORY_KEYS
+static bool frameskip_enabled(void)
+{
+	static int state;
+
+	if (!state)
+	{
+		const char *text = getenv("TMNT_FRAMESKIP");
+
+		state = text && *text == '0' ? -1 : 1;
+	}
+	return state > 0 && !video_hashes && !script && !fast;
+}
+#endif
+
 static void on_frame_done(void)
 {
+	uint64_t entered, sound_done = 0, mix_done = 0, show_done = 0, wait_started = 0, waited = 0;
+	const bool this_skipped = video_skipped;    /* (this frame's picture was not drawn) */
+	bool late = false;
+
+	if (profile.state == 0)
+	{
+		const char *text = getenv("TMNT_PROFILE");
+
+		profile.state = text && *text && *text != '0' ? 1 : -1;
+		game_profile(profile.state > 0);
+		picture_timed = profile.state > 0;
+	}
+	entered = profile_now();
 	read_events();
 	if (script)
 		tmnt_script_apply(script, tmnt_board.frame);
@@ -1601,6 +1844,7 @@ static void on_frame_done(void)
 		read_controls();
 #endif
 	game_end_frame();
+	sound_done = profile_now();
 #ifdef TMNT_CONSOLE
 	if (console_fast_forward())
 	{
@@ -1617,6 +1861,7 @@ static void on_frame_done(void)
 	}
 #endif
 	queue_sound();
+	mix_done = profile_now();
 	if (hashes)
 		fprintf(hashes, "%" PRIu64 " %016" PRIx64 "\n", tmnt_board.frame, tmnt_state_hash());
 	if (video_hashes)
@@ -1624,7 +1869,9 @@ static void on_frame_done(void)
 	if (sound_hashes)
 		fprintf(sound_hashes, "%" PRIu64 " %016" PRIx64 " %016" PRIx64 "\n", tmnt_board.frame,
 			tmnt_sound_samples_hash(), tmnt_sound_state_hash());
-	show_frame();
+	if (!this_skipped)
+		show_frame();
+	show_done = profile_now();
 #ifdef TMNT_CONSOLE
 	if (pause_requested && console_lan_playing())
 		console_lan_quit();
@@ -1651,7 +1898,24 @@ static void on_frame_done(void)
 	if (script && script_frames && tmnt_board.frame >= script_frames)
 		program_stop();
 	else if (!fast)
-		wait_for_frame();
+	{
+		wait_started = profile_now();
+		late = wait_for_frame();
+	}
+#ifdef TMNT_PANDORY_KEYS
+	video_skipped = frameskip_enabled() && late && !this_skipped;
+	game_skip_video(video_skipped);
+#endif
+	if (profile.state > 0)
+	{
+		waited = SDL_GetPerformanceCounter();
+		if (!wait_started)
+			wait_started = waited;
+		if (!show_done)
+			show_done = wait_started;
+		profile_frame_done(entered, sound_done ? sound_done : entered, mix_done ? mix_done : sound_done, show_done,
+			wait_started, waited, this_skipped);
+	}
 }
 
 /* ---- the start ---- */
@@ -2132,7 +2396,7 @@ int main(int argc, char **argv)
 	renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE) : NULL;
 	if (!renderer)
 		renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) : NULL;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(TMNT_PANDORY_KEYS)
 	{
 		SDL_RendererInfo info;
 
@@ -2140,19 +2404,12 @@ int main(int argc, char **argv)
 			fprintf(stderr, "Renderer: %s\n", info.name);    /* (the log says which one came: a player's question) */
 	}
 #endif
-#ifdef TMNT_CONSOLE
-	texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
-		TMNT_VIDEO_MAX_WIDTH, TMNT_VIDEO_HEIGHT) : NULL;    /* (WIDE's frames at its left) */
-#else
-	texture = renderer ? SDL_CreateTexture(renderer, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING,
-		TMNT_VIDEO_WIDTH, TMNT_VIDEO_HEIGHT) : NULL;
-#endif
+	texture = frame_texture(false);
 	if (!texture)
 	{
 		snprintf(message, sizeof(message), "The window cannot be opened: %s", SDL_GetError());
 		fail(message);
 	}
-	SDL_SetTextureScaleMode(texture, SDL_ScaleModeNearest);
 #ifdef TMNT_TOUCH
 	{
 #ifdef __ANDROID__
@@ -2178,6 +2435,12 @@ int main(int argc, char **argv)
 #endif
 	SDL_RaiseWindow(window);    /* (the keyboard's: after the first run's window closed, another may have had it) */
 
+	tmnt_sound_set_hashing(sound_hashes != NULL);    /* (the frames' sound hashes are for --sound-hashes alone) */
+	{
+		const char *neon = getenv("TMNT_NEON");
+
+		tmnt_video_set_neon(!(neon && *neon == '0'));    /* (NEON's tile rows, where there is NEON: TMNT_NEON=0 off) */
+	}
 	{
 		const char *problem = game_reset(service, true);
 

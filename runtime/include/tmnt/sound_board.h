@@ -33,6 +33,7 @@
 #include "tmnt/ym2151.h"
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -81,6 +82,10 @@ void tmnt_sound_end_frame(uint64_t time);
    Z80's RAM without its stack */
 uint64_t tmnt_sound_samples_hash(void);
 uint64_t tmnt_sound_state_hash(void);
+
+/* Whether tmnt_sound_end_frame makes the hashes above (on until it is told: they are for the tests, and a player's
+   game does without them) */
+void tmnt_sound_set_hashing(bool on);
 
 /* The frame's samples of each source alone (0 the YM2151, 1 the K007232, 2 the uPD7759, 3 the title music):
    which one differs */

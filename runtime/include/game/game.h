@@ -50,6 +50,15 @@ const tmnt_frame *game_frame(void);
 const int16_t *game_sound_samples(size_t *count);
 uint32_t game_sound_rate(void);
 
+/* The time the video took drawing since the last call, in nanoseconds (0 until game_profile(true)): the ports' own
+   TMNT_PROFILE=1 timing of each part of a frame */
+void game_profile(bool on);
+
+/* From the next vblank, the video draws no picture (the board's state, the sprites' copy as ever): a port that is
+   behind its pace shows the frame before, and the game goes on at its own speed */
+void game_skip_video(bool skip);
+uint64_t game_profile_video_ns(void);
+
 #ifdef __cplusplus
 }
 #endif
