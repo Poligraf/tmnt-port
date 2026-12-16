@@ -1,16 +1,17 @@
 /**
  *    Name:        main.c
- *    Description: the game in a window: SDL2 shows its screen, reads the controls and keeps the pace, around
+ *    Description: the game in a window: SDL shows its screen, reads the controls and keeps the pace, around
  *                 the same game and board the headless runs check
- *    Version:     0.1.3
+ *    Version:     0.3.0
  *    Created:     29-10-2026
- *    Modified:    07-11-2026
+ *    Modified:    15-12-2026
  *    Author:      Sebastian Toyos
  *
  *    license:BSD-3-Clause
  *    Usage: "TMNT Arcade" [--script FILE [--fast]] [--hashes FILE] [--video-hashes FILE] [--sound-hashes FILE]
- *                         [--service] [--assets FOLDER or PACK] [--write-pack FILE]
- *           TMNT [--assets FOLDER or PACK]
+ *                         [--service] [--assets FOLDER or PACK] [--game ROMSET] [--write-pack FILE]
+ *           TMNT [--assets FOLDER or PACK] [--game ROMSET]
+ *           TMNT --prepare --game ROMSET    (and "TMNT Arcade" --prepare --game ROMSET)
  *
  *    TMNT Arcade, the arcade game as it is (runtime/src/game.c and the program): this file only wraps it. When
  *    each frame is done the port puts it in the window, queues its sound, reads the keyboard and the game
@@ -25,11 +26,15 @@
  *    The game's data is its assets (game/assets.h), the files tools/extract_assets.py writes from the
  *    player's ROM set: --assets (a folder, or a pack: tmnt.assets), or the pack or the folder 'assets' beside the
  *    executable, in the folder of what the game keeps (beside the executable on Windows, the user's own folder for
- *    it elsewhere: saves_folder), or in the current folder. A folder the first run made for another build of the
- *    game (its version.txt) is taken out again. Where there is none, the first run takes them out of the ROM set
- *    itself into the folder of what the game keeps (first_run.c, runtime/src/extract.c): tmnt.zip or rom/ beside
- *    the game or in that folder, or a set dropped on its window. --write-pack writes the pack of the assets
- *    loaded (for the devices, which never take them out of a ROM set) and stops.
+ *    it elsewhere, or beside the game with a portable.txt there: saves_folder), or in the current folder. A folder
+ *    the first run made for another build of the game (its version.txt) is taken out again. Where there is none,
+ *    the first run takes them out of the ROM set itself into the folder of what the game keeps (first_run.c,
+ *    runtime/src/extract.c): the one --game names (its .zip or its folder), tmnt.zip or rom/ beside the game or in
+ *    that folder, or a set dropped on its window. --write-pack writes the pack of the assets loaded (for the
+ *    devices, which never take them out of a ROM set) and stops. --prepare takes them out of --game's set with no
+ *    window and stops (RecompLauncher's setup step: docs/package/recomplauncher.json). Started by RecompLauncher,
+ *    all the game writes goes in the folder the launcher gives it (RECOMPLAUNCHER_DATA), and in its Big Picture
+ *    (RECOMPLAUNCHER_MODE) the game opens full screen.
  *
  *    --script plays a control script (runtime/include/tmnt/script.h) instead of the keyboard, to its end;
  *    --fast runs it without waiting for the frames' time. --hashes, --video-hashes and --sound-hashes write
@@ -69,10 +74,11 @@
 #include "touch.h"         /* (Android's touch screen: player 1's controls) */
 #endif
 
-#include <SDL.h>
-#include "sdl_compat.h"
-#if defined(__APPLE__) && defined(TMNT_CONSOLE)
-#include <SDL_syswm.h>
+#include "port_sdl.h"           /* SDL 3; or its names over a device's own SDL 2 (sdl2_layer.h) */
+#ifndef TMNT_SDL2_LAYER
+#include <SDL3/SDL_main.h> /* (the program's start as each platform has it: WinMain, Android's activity) */
+#endif
+#if defined(SDL_PLATFORM_MACOS) && defined(TMNT_CONSOLE)
 #include <objc/message.h>  /* (mac_full_screen: the window's NSWindow) */
 #include <objc/runtime.h>
 #endif
@@ -102,6 +108,9 @@
 #endif
 #define MAPPINGS_FILE       "gamecontrollerdb.txt"    /* more game controllers for SDL (SDL_GameControllerDB's) */
 #define LOG_RUNS            3                         /* the runs whose logs are kept: .log, .1.log, .2.log (log_into) */
+#define PORTABLE_FILE       "portable.txt"    /* beside the game on Linux and macOS: what it keeps there (saves_folder) */
+#define PREPARE_WRONG_SET   2                 /* --prepare's end when no assets came out of the set (prepare) */
+#define PREPARE_NO_SET      3                 /* --prepare's end with no --game and no assets */
 #ifdef TMNT_CONSOLE
 #define TITLE               "TMNT"
 #define SETTINGS_FILE       "tmnt.ini"
@@ -113,6 +122,10 @@
 #endif
 #define SHOWN_WIDTH         (TMNT_VIDEO_WIDTH - SHOWN_LEFT)
 #define PLAYERS             4
+
+#ifdef TMNT_PANDORY_KEYS
+#include "../pandory/pandory_scale.h"
+#endif
 
 #ifdef TMNT_PANDORY_KEYS
 /* The Pandory DX's keys: player 1 the arrows, A attack, B jump, C special (D to F spare), 1 START, I select; player 2
@@ -144,13 +157,14 @@ static bool pandory_select(SDL_Scancode scancode)
 #define FRAME_RATE_DENOMINATOR  (384u * 264u)
 
 #define USAGE "Usage: \"" TITLE "\" [--script FILE [--fast]] [--hashes FILE] [--video-hashes FILE]" \
-	" [--sound-hashes FILE] [--service] [--assets FOLDER or PACK] [--write-pack FILE]"
+	" [--sound-hashes FILE] [--service] [--assets FOLDER or PACK] [--game ROMSET] [--write-pack FILE]; \"" TITLE \
+	"\" --prepare --game ROMSET"
 
 static SDL_Window *window;
 static SDL_Renderer *renderer;
 static SDL_Texture *texture;
-static SDL_AudioDeviceID audio;
-static SDL_GameController *controllers[PLAYERS];
+static SDL_AudioStream *audio;     /* the sound's stream, on the default device (open_audio) */
+static SDL_Gamepad *controllers[PLAYERS];
 #ifndef TMNT_CONSOLE
 static bool smooth;                   /* F3: the picture as SDL softens it */
 #endif
@@ -159,6 +173,13 @@ static bool vsync_on;                /* the renderer shows each frame at the scr
 static tmnt_script *script;
 static uint64_t script_frames;
 static bool fast;
+#ifndef TMNT_HANDHELD
+static const char *rom_set_option;    /* --game: the player's ROM set, for the first run (find_assets, prepare) */
+#endif
+#ifdef TMNT_CONSOLE
+static bool launcher_full_screen;     /* full screen for RecompLauncher's Big Picture alone: tmnt.ini keeps its window
+                                         (launcher_big_picture, apply_settings, save_settings; never on a device) */
+#endif
 static FILE *hashes;
 static FILE *video_hashes;
 static FILE *sound_hashes;
@@ -190,7 +211,7 @@ static void make_crt_overlay(int width, int height)
 	crt_overlay = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
 	crt_width = width;
 	crt_height = height;
-	if (!crt_overlay || SDL_LockTexture(crt_overlay, NULL, (void **)&pixels, &pitch) != 0)
+	if (!crt_overlay || !SDL_LockTexture(crt_overlay, NULL, (void **)&pixels, &pitch))
 		return;
 	for (int y = 0; y < height; y++)
 	{
@@ -267,7 +288,7 @@ static void count_fps(void)
 /* The frames a second at the top right of the picture 'shown', its letters the game's pixels, with a shadow */
 static void draw_fps(const SDL_Rect *shown)
 {
-	SDL_Rect cells[2][14 * 15];
+	SDL_FRect cells[2][14 * 15];
 	int count = 0;
 	char text[16];
 	const int pixel = SDL_max(1, shown->h / TMNT_VIDEO_HEIGHT);
@@ -285,10 +306,11 @@ static void draw_fps(const SDL_Rect *shown)
 			for (int column = 0; column < 3; column++)
 				if (rows[row] & (4 >> column))
 				{
-					cells[1][count] = (SDL_Rect){ x + column * pixel, shown->y + (4 + row) * pixel, pixel, pixel };
+					cells[1][count] = (SDL_FRect){ (float)(x + column * pixel), (float)(shown->y + (4 + row) * pixel),
+						(float)pixel, (float)pixel };
 					cells[0][count] = cells[1][count];
-					cells[0][count].x += pixel;
-					cells[0][count].y += pixel;
+					cells[0][count].x += (float)pixel;
+					cells[0][count].y += (float)pixel;
 					count++;
 				}
 	}
@@ -302,7 +324,7 @@ static void draw_fps(const SDL_Rect *shown)
 
 typedef struct
 {
-	int what;      /* an SDL_Scancode or an SDL_GameControllerButton */
+	int what;      /* an SDL_Scancode or an SDL_GamepadButton */
 	uint8_t row, column, tiles;    /* where in the sheet, and how many tiles wide */
 } prompt;
 
@@ -343,18 +365,15 @@ static const prompt key_prompts[] = {
 };
 
 static const prompt button_prompts[] = {
-	{ SDL_CONTROLLER_BUTTON_A, 0, 4, 1 }, { SDL_CONTROLLER_BUTTON_B, 0, 5, 1 },
-	{ SDL_CONTROLLER_BUTTON_X, 0, 6, 1 }, { SDL_CONTROLLER_BUTTON_Y, 0, 7, 1 },
-	{ SDL_CONTROLLER_BUTTON_DPAD_UP, 1, 1, 1 }, { SDL_CONTROLLER_BUTTON_DPAD_RIGHT, 1, 2, 1 },
-	{ SDL_CONTROLLER_BUTTON_DPAD_DOWN, 1, 3, 1 }, { SDL_CONTROLLER_BUTTON_DPAD_LEFT, 1, 4, 1 },
-	{ SDL_CONTROLLER_BUTTON_BACK, 18, 4, 1 }, { SDL_CONTROLLER_BUTTON_START, 18, 5, 1 },
-	{ SDL_CONTROLLER_BUTTON_LEFTSHOULDER, 18, 7, 1 }, { SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, 18, 8, 1 },
+	{ SDL_GAMEPAD_BUTTON_SOUTH, 0, 4, 1 }, { SDL_GAMEPAD_BUTTON_EAST, 0, 5, 1 },
+	{ SDL_GAMEPAD_BUTTON_WEST, 0, 6, 1 }, { SDL_GAMEPAD_BUTTON_NORTH, 0, 7, 1 },
+	{ SDL_GAMEPAD_BUTTON_DPAD_UP, 1, 1, 1 }, { SDL_GAMEPAD_BUTTON_DPAD_RIGHT, 1, 2, 1 },
+	{ SDL_GAMEPAD_BUTTON_DPAD_DOWN, 1, 3, 1 }, { SDL_GAMEPAD_BUTTON_DPAD_LEFT, 1, 4, 1 },
+	{ SDL_GAMEPAD_BUTTON_BACK, 18, 4, 1 }, { SDL_GAMEPAD_BUTTON_START, 18, 5, 1 },
+	{ SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 18, 7, 1 }, { SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 18, 8, 1 },
 	{ CONTROL_LEFT_TRIGGER, 18, 9, 1 }, { CONTROL_RIGHT_TRIGGER, 18, 10, 1 },
-	{ SDL_CONTROLLER_BUTTON_LEFTSTICK, 12, 16, 1 }, { SDL_CONTROLLER_BUTTON_RIGHTSTICK, 14, 16, 1 },
-	{ SDL_CONTROLLER_BUTTON_GUIDE, 18, 2, 1 },
-#ifndef TMNT_NO_MISC1_BUTTON
-	{ SDL_CONTROLLER_BUTTON_MISC1, 18, 6, 1 },
-#endif
+	{ SDL_GAMEPAD_BUTTON_LEFT_STICK, 12, 16, 1 }, { SDL_GAMEPAD_BUTTON_RIGHT_STICK, 14, 16, 1 },
+	{ SDL_GAMEPAD_BUTTON_GUIDE, 18, 2, 1 }, { SDL_GAMEPAD_BUTTON_MISC1, 18, 6, 1 },
 };
 
 #define PROMPT_SIZE  16
@@ -371,8 +390,8 @@ static void load_prompts(const char *base)
 	loaded = SDL_LoadBMP(path);
 	if (!loaded)
 		return;    /* (CONTROLS then shows the names alone) */
-	prompt_sheet = SDL_ConvertSurfaceFormat(loaded, SDL_PIXELFORMAT_ARGB8888, 0);
-	SDL_FreeSurface(loaded);
+	prompt_sheet = SDL_ConvertSurface(loaded, SDL_PIXELFORMAT_ARGB8888);
+	SDL_DestroySurface(loaded);
 }
 
 static const prompt *find_prompt(const prompt *list, size_t count, int what)
@@ -458,8 +477,56 @@ static bool frame_behind(void)
 		> next_frame + SDL_GetPerformanceFrequency() * FRAME_RATE_DENOMINATOR / FRAME_RATE_NUMERATOR;
 }
 
-#if defined(__ANDROID__) && defined(TMNT_CONSOLE)
-/* WIDE as the phone's screen is (Android's VIDEO has no WIDE), chosen again whenever the screen changes: a Fold
+#ifdef SDL_PLATFORM_IOS
+/* ---- iOS and iPadOS (ports/ios, as simpsons-port's) ---- */
+
+static bool ios_background;    /* the app gone to the background (ios_app_events): nothing drawn there */
+
+/* The app's Documents folder, which the Files app shows as the app's own (Info.plist's UIFileSharingEnabled and
+   LSSupportsOpeningDocumentsInPlace): the device's folder, where the player puts the ROM set, and the folder of what
+   the game keeps and of its log. HOME is the app's own container on iOS. The caller frees it (SDL_free) */
+static char *ios_documents(void)
+{
+	const char *home = getenv("HOME");
+	const size_t length = (home ? strlen(home) : 0) + sizeof("/Documents/");
+	char *folder = SDL_malloc(length);
+
+	if (folder)
+		snprintf(folder, length, "%s/Documents/", home ? home : "");
+	return folder;
+}
+
+/* The app going to the background and coming back, as SDL sends them (an event watch: at once, before the frame's
+   events are read, as iOS may give the app no more time): from SDL_EVENT_WILL_ENTER_BACKGROUND to
+   SDL_EVENT_DID_ENTER_FOREGROUND nothing is drawn (present), an app's GPU work being refused there */
+static bool ios_app_events(void *data, SDL_Event *event)
+{
+	(void)data;
+	if (event->type == SDL_EVENT_WILL_ENTER_BACKGROUND)
+		ios_background = true;
+	else if (event->type == SDL_EVENT_DID_ENTER_FOREGROUND)
+		ios_background = false;
+	return true;
+}
+
+/* The width of each of the screen's sides the notch or the Dynamic Island takes in landscape (the window's safe area,
+   SDL's: the larger of its left and right), in the renderer's pixels for a screen 'out_width' of them wide: the
+   picture stays between them (present), and TMNT's WIDE is chosen for the width between them (follow_screen). 0
+   where none is known */
+static int ios_side_inset(int out_width)
+{
+	SDL_Rect safe;
+	int points = 0, points_high = 0;
+
+	if (!window || !SDL_GetWindowSize(window, &points, &points_high) || points <= 0
+		|| !SDL_GetWindowSafeArea(window, &safe))
+		return 0;
+	return (int)(SDL_max(safe.x, points - (safe.x + safe.w)) * (double)out_width / points + 0.5);
+}
+#endif
+
+#if (defined(__ANDROID__) || defined(SDL_PLATFORM_IOS)) && defined(TMNT_CONSOLE)
+/* WIDE as the phone's screen is (Android's VIDEO has no WIDE, nor iOS's), chosen again whenever the screen changes: a Fold
    opened or closed mid-game (Sebas: the picture stayed as it was, in half the screen), as outrunners-port's
    follow_screen. 20:9 where the screen is twice as wide as high or more (most phones), 16:9 from 16:9 on and on a
    tablet's screen (its short side TABLET_SIDE_INCHES or more: an open Fold's, the picture at the top and the touch
@@ -468,14 +535,21 @@ static bool frame_behind(void)
 
 static int shape_width, shape_height;    /* the screen WIDE was last chosen for */
 
+/* (the screen's dots an inch: Android's density, which is SDL 3's content scale of the display, times its 160) */
 static bool tablet_screen(int width, int height)
 {
-	float horizontal = 0.0f, vertical = 0.0f;
-	const int display = window ? SDL_GetWindowDisplayIndex(window) : 0;
+#ifdef SDL_PLATFORM_IOS
+	(void)width;
+	(void)height;
+	return SDL_IsTablet();    /* (an iPad) */
+#else
+	const float dots = 160.0f
+		* SDL_GetDisplayContentScale(window ? SDL_GetDisplayForWindow(window) : SDL_GetPrimaryDisplay());
 
-	if (SDL_GetDisplayDPI(display, NULL, &horizontal, &vertical) != 0 || horizontal <= 0.0f || vertical <= 0.0f)
+	if (dots <= 0.0f)
 		return false;
-	return SDL_min(width / horizontal, height / vertical) >= TABLET_SIDE_INCHES;
+	return SDL_min(width, height) / dots >= TABLET_SIDE_INCHES;
+#endif
 }
 
 static int wide_for_screen(int width, int height)
@@ -514,8 +588,8 @@ static SDL_Texture *frame_texture(bool linear)
 #else
 	const int width = TMNT_VIDEO_WIDTH;
 #endif
-	SDL_Texture *made = renderer ? tmnt_create_texture(renderer, SDL_PIXELFORMAT_XRGB8888,
-		SDL_TEXTUREACCESS_STREAMING, width, TMNT_VIDEO_HEIGHT, linear ? SDL_TRUE : SDL_FALSE) : NULL;
+	SDL_Texture *made = renderer ? port_create_texture(renderer, SDL_PIXELFORMAT_XRGB8888,
+		SDL_TEXTUREACCESS_STREAMING, width, TMNT_VIDEO_HEIGHT, linear) : NULL;
 
 	if (made)
 		frame_linear = linear;
@@ -537,29 +611,13 @@ static void set_frame_filter(bool linear)
 		}
 	}
 #else
-	SDL_SetTextureScaleMode(texture, linear ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+	SDL_SetTextureScaleMode(texture, linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 	frame_linear = linear;
 #endif
 }
 
-#ifdef TMNT_PANDORY_SCALE
-/* The picture's size on the Pandory DX: TMNT_PANDORY_SCALE times the board's (1: 320 x 224, centred), or the
-   environment's TMNT_SCALE (the launcher's: 2, 3 ..., 0 for the whole screen). The smaller the picture the less each
-   frame costs where SDL has only its software renderer, which scales on the CPU */
-static double picture_scale_cap(void)
-{
-	static double cap = -1;
-
-	if (cap < 0)
-	{
-		const char *text = getenv("TMNT_SCALE");
-
-		cap = text && *text ? atof(text) : TMNT_PANDORY_SCALE;
-		if (cap < 0)
-			cap = 0;
-	}
-	return cap;
-}
+#ifdef TMNT_PANDORY_TEST
+#include "../pandory/test/test_hook.h"
 #endif
 
 static void present(void)
@@ -570,22 +628,55 @@ static void present(void)
 	int out_width = 0, out_height = 0;
 	double scale;
 	SDL_Rect frame, shown;
+	SDL_FRect from, to;    /* ('source' and 'shown' as SDL draws with them) */
 
-	SDL_GetRendererOutputSize(renderer, &out_width, &out_height);
+#ifdef SDL_PLATFORM_IOS
+	if (ios_background)
+		return;    /* (the app in the background: iOS refuses its GPU work there) */
+#endif
+	SDL_GetRenderOutputSize(renderer, &out_width, &out_height);
 #if defined(__ANDROID__) && defined(TMNT_CONSOLE)
 	follow_screen(out_width, out_height);    /* (a Fold opened or closed: its WIDE, from the next frame) */
+#elif defined(SDL_PLATFORM_IOS) && defined(TMNT_CONSOLE)
+	/* (WIDE for the screen between the sides the notch or the Dynamic Island takes) */
+	follow_screen(out_width - 2 * ios_side_inset(out_width), out_height);
 #endif
 	scale = SDL_min((double)out_width / view, (double)out_height / TMNT_VIDEO_HEIGHT);
+#ifdef SDL_PLATFORM_IOS
+	{
+		/* (the picture between those sides: as wide as fits there) */
+		const int room = out_width - 2 * ios_side_inset(out_width);
+
+		if (room > 0)
+			scale = SDL_min(scale, (double)room / view);
+	}
+#endif
 #ifdef TMNT_CONSOLE
 	if (console_settings.integer_scale && scale >= 1.0)
 		scale = floor(scale);    /* (OPTIONS > VIDEO > INTEGER SCALE: every pixel of the game's the same size) */
 #endif
-#ifdef TMNT_PANDORY_SCALE
-	if (picture_scale_cap() > 0 && scale > picture_scale_cap())
-		scale = picture_scale_cap();
-#endif
+#ifdef TMNT_PANDORY_KEYS
+	{
+		/* (the Pandory DX: whole factors by default, TMNT_SCALE in the environment otherwise: pandory_scale.h) */
+		const pandory_picture size = pandory_scale(getenv("TMNT_SCALE"), view, TMNT_VIDEO_HEIGHT, out_width,
+			out_height);
+		static int logged_width, logged_height;
+
+		scale = size.scale;
+		frame.w = size.width;
+		frame.h = size.height;
+		if (out_width != logged_width || out_height != logged_height)
+		{
+			logged_width = out_width;
+			logged_height = out_height;
+			fprintf(stderr, "display: %dx%d, game %dx%d, %s %.2fx (%dx%d)\n", out_width, out_height, view,
+				TMNT_VIDEO_HEIGHT, size.mode, size.scale, size.width, size.height);
+		}
+	}
+#else
 	frame.w = (int)(view * scale);
 	frame.h = (int)(TMNT_VIDEO_HEIGHT * scale);
+#endif
 	frame.x = (out_width - frame.w) / 2;
 	frame.y = (out_height - frame.h) / 2;
 #ifdef TMNT_TOUCH
@@ -593,49 +684,60 @@ static void present(void)
 #endif
 	shown = frame;
 	shown.w = (int)(source.w * scale);
+#ifdef TMNT_PANDORY_KEYS
+	shown.w = frame.w * source.w / view;    /* (stretch: the width's own factor) */
+#endif
 	shown.x = (out_width - shown.w) / 2;
+	SDL_RectToFRect(&source, &from);
+	SDL_RectToFRect(&shown, &to);
 	set_frame_filter(kind == 2);
 	SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
 	SDL_RenderClear(renderer);
 	if (kind == 1 || kind == 3)
 	{
 		const int times = SDL_max(1, (int)scale);
-		const SDL_Rect whole = { 0, 0, source.w * times, TMNT_VIDEO_HEIGHT * times };
+		const SDL_FRect whole = { 0.0f, 0.0f, (float)(source.w * times), (float)(TMNT_VIDEO_HEIGHT * times) };
 
 		if (!scaled || scaled_times != times || scaled_width != source.w)
 		{
 			if (scaled)
 				SDL_DestroyTexture(scaled);
-			scaled = tmnt_create_texture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
-				source.w * times, TMNT_VIDEO_HEIGHT * times, SDL_TRUE);
+			scaled = port_create_texture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET,
+				source.w * times, TMNT_VIDEO_HEIGHT * times, true);
 			scaled_width = source.w;
+			/* (the picture as it is: SDL 3 blends a texture with an alpha channel unless told not to) */
+			if (scaled)
+				SDL_SetTextureBlendMode(scaled, SDL_BLENDMODE_NONE);
 			scaled_times = times;
 		}
 		if (scaled)
 		{
 			SDL_SetRenderTarget(renderer, scaled);
-			SDL_RenderCopy(renderer, texture, &source, &whole);
+			SDL_RenderTexture(renderer, texture, &from, &whole);
 			SDL_SetRenderTarget(renderer, NULL);
 			SDL_RenderClear(renderer);
-			SDL_RenderCopy(renderer, scaled, &whole, &shown);
+			SDL_RenderTexture(renderer, scaled, &whole, &to);
 		}
 		else
-			SDL_RenderCopy(renderer, texture, &source, &shown);
+			SDL_RenderTexture(renderer, texture, &from, &to);
 		if (kind == 3)
 		{
 			make_crt_overlay(shown.w, shown.h);
 			if (crt_overlay)
-				SDL_RenderCopy(renderer, crt_overlay, NULL, &shown);
+				SDL_RenderTexture(renderer, crt_overlay, NULL, &to);
 		}
 	}
 	else
-		SDL_RenderCopy(renderer, texture, &source, &shown);
+		SDL_RenderTexture(renderer, texture, &from, &to);
 #ifdef TMNT_CONSOLE
 	count_fps();
 	draw_fps(&frame);
 #endif
 #ifdef TMNT_TOUCH
 	touch_draw(renderer, out_width, out_height);
+#endif
+#ifdef TMNT_PANDORY_TEST
+	test_picture();
 #endif
 	if (!frame_behind())
 		SDL_RenderPresent(renderer);
@@ -723,21 +825,21 @@ static void show_frame(void)
 	}
 }
 
-#if defined(__APPLE__) && defined(TMNT_CONSOLE)
+#if defined(SDL_PLATFORM_MACOS) && defined(TMNT_CONSOLE)
 /* macOS's own full screen (the window's green button, Control+Command+F, View > Enter Full Screen): a Space of the
-   window's own, which SDL 2 does not count as full screen (SDL_GetWindowFlags says a window). The NSWindow's
-   styleMask has NSWindowStyleMaskFullScreen there */
+   window's own, which the settings do not know (SDL 2 did not count it as full screen; SDL 3 does, from its
+   windowDidEnterFullScreen on). The NSWindow's styleMask has NSWindowStyleMaskFullScreen there, whatever SDL says */
 #define MAC_STYLE_FULL_SCREEN (1ul << 14)
 
 static bool mac_full_screen(void)
 {
-	SDL_SysWMinfo info;
+	void *ns_window = window ? SDL_GetPointerProperty(SDL_GetWindowProperties(window),
+		SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL) : NULL;
 	unsigned long style;
 
-	SDL_VERSION(&info.version);
-	if (!window || !SDL_GetWindowWMInfo(window, &info) || info.subsystem != SDL_SYSWM_COCOA || !info.info.cocoa.window)
+	if (!ns_window)
 		return false;
-	style = ((unsigned long (*)(id, SEL))objc_msgSend)((id)info.info.cocoa.window, sel_registerName("styleMask"));
+	style = ((unsigned long (*)(id, SEL))objc_msgSend)((id)ns_window, sel_registerName("styleMask"));
 	return (style & MAC_STYLE_FULL_SCREEN) != 0;
 }
 
@@ -745,9 +847,8 @@ static bool mac_full_screen(void)
    seen), so that SDL can take it out of it */
 static void adopt_mac_full_screen(void)
 {
-	if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP
-		&& mac_full_screen())
-		SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+	if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) && mac_full_screen())
+		SDL_SetWindowFullscreen(window, true);
 }
 #else
 #define mac_full_screen() false
@@ -762,8 +863,8 @@ static void toggle_full_screen(void)
 	return;    /* (a keyboard's F11 on the Switch: its screen is the window already, apply_settings) */
 #endif
 	adopt_mac_full_screen();    /* (F11 in macOS's own full screen: out of it) */
-	full = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) != SDL_WINDOW_FULLSCREEN_DESKTOP;
-	SDL_SetWindowFullscreen(window, full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+	full = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
+	SDL_SetWindowFullscreen(window, full);    /* (the desktop's own mode: SDL 3's full screen with no mode chosen) */
 #ifdef TMNT_CONSOLE
 	console_settings.full_screen = full;
 	console_settings.changed = true;
@@ -782,20 +883,22 @@ static void toggle_smooth(void)
 
 /* ---- the sound ---- */
 
+/* The game's samples (16 bits, one channel, at the board's rate) into a stream on the default device, which SDL
+   converts to what the device plays; the device asked for 1024 samples at a time, as it was on SDL 2 */
 static void open_audio(void)
 {
-	SDL_AudioSpec wanted, got;
+	SDL_AudioSpec wanted;
 
-	if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+	if (!SDL_InitSubSystem(SDL_INIT_AUDIO))
 		return;
 	SDL_zero(wanted);
 	wanted.freq = (int)game_sound_rate();
-	wanted.format = AUDIO_S16SYS;
+	wanted.format = SDL_AUDIO_S16;
 	wanted.channels = 1;
-	wanted.samples = 1024;
-	audio = SDL_OpenAudioDevice(NULL, 0, &wanted, &got, 0);
+	SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "1024");
+	audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &wanted, NULL, NULL);
 	if (audio)
-		SDL_PauseAudioDevice(audio, 0);
+		SDL_ResumeAudioStreamDevice(audio);    /* (a stream's device starts paused) */
 }
 
 /* the frame's samples, unless the queue is already many frames ahead (a slow start, a pause); in TMNT at
@@ -807,7 +910,7 @@ static void queue_sound(void)
 
 	if (!audio || !count || fast)
 		return;
-	if (SDL_GetQueuedAudioSize(audio) > QUEUE_FRAMES_MAX * count * sizeof(int16_t))
+	if ((size_t)SDL_GetAudioStreamQueued(audio) > QUEUE_FRAMES_MAX * count * sizeof(int16_t))
 		return;
 #ifdef TMNT_CONSOLE
 #define SOUND_VOLUME console_settings.volume
@@ -826,18 +929,18 @@ static void queue_sound(void)
 
 			loud[index] = (int16_t)(value > 32767 ? 32767 : (value < -32768 ? -32768 : value));
 		}
-		SDL_QueueAudio(audio, loud, (Uint32)(taken * sizeof(int16_t)));
+		SDL_PutAudioStreamData(audio, loud, (int)(taken * sizeof(int16_t)));
 		return;
 	}
 #endif
-	SDL_QueueAudio(audio, samples, (Uint32)(count * sizeof(int16_t)));
+	SDL_PutAudioStreamData(audio, samples, (int)(count * sizeof(int16_t)));
 }
 
 /* ---- the controls ---- */
 
-static bool stick(SDL_GameController *pad, SDL_GameControllerAxis axis, int sign)
+static bool stick(SDL_Gamepad *pad, SDL_GamepadAxis axis, int sign)
 {
-	return pad && SDL_GameControllerGetAxis(pad, axis) * sign > STICK_DEAD_ZONE;
+	return pad && SDL_GetGamepadAxis(pad, axis) * sign > STICK_DEAD_ZONE;
 }
 
 #ifdef TMNT_CONSOLE
@@ -865,12 +968,12 @@ static void action_key(SDL_Keycode key)
 
 /* The button or trigger pressed on game controller 'which' for the control CONTROLS waits for, when it is the shown
    player's */
-static void bind_button(SDL_JoystickID which, SDL_GameControllerButton button)
+static void bind_button(SDL_JoystickID which, SDL_GamepadButton button)
 {
 	const int player = console_controls_player();
 
 	if (player < PLAYERS && controllers[player]
-		&& SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controllers[player])) == which)
+		&& SDL_GetJoystickID(SDL_GetGamepadJoystick(controllers[player])) == which)
 	{
 		controls_bind_button(player, console_controls_waiting(), button);
 		console_controls_bound();
@@ -894,7 +997,7 @@ static const char *const device_mappings[] = {
 #endif
 
 #ifdef TMNT_CONTROLLER_DB
-/* SDL_GameControllerDB's mappings for this platform (ports/sdl2/controllerdb, built in by CMakeLists.txt) */
+/* SDL_GameControllerDB's mappings for this platform (ports/sdl/controllerdb, built in by CMakeLists.txt) */
 extern const unsigned char tmnt_controller_db[];
 extern const size_t tmnt_controller_db_size;
 #endif
@@ -921,11 +1024,12 @@ static char *saves_folder(void);
 static void add_mappings_file(char **text, size_t *length)
 {
 	char path[1024];
-	char *folders[2];
+	char *saves = saves_folder();
+	const char *folders[2];
 	const char *platform = SDL_GetPlatform();
 
-	folders[0] = saves_folder();
-	folders[1] = SDL_GetBasePath();
+	folders[0] = saves;
+	folders[1] = SDL_GetBasePath();    /* (SDL's own text: not freed) */
 	for (int folder = 0; folder < 2; folder++)
 	{
 		FILE *file;
@@ -954,14 +1058,13 @@ static void add_mappings_file(char **text, size_t *length)
 		fprintf(stderr, "Game controllers: %s, %d mappings for %s\n", path, lines, platform);
 		break;
 	}
-	SDL_free(folders[0]);
-	SDL_free(folders[1]);
+	SDL_free(saves);
 }
 #endif
 
 /* The game controllers' mappings, a hint before SDL starts (SDL_HINT_GAMECONTROLLERCONFIG, which SDL reads before
    it looks for joysticks: a mapping added after SDL_Init leaves a joystick already plugged in a joystick, which the
-   game does not take, as SDL 2.32's SDL_PrivateAddMappingForGUID does). SDL_GameControllerDB's for this platform
+   game does not take, as SDL 2.32's SDL_PrivateAddMappingForGUID did). SDL_GameControllerDB's for this platform
    built in (a player's report: an Nvidia Shield's PS4 and Xbox controllers, plugged in before the game started), the
    Anbernic's own buttons, the environment's SDL_GAMECONTROLLERCONFIG (Steam's, in the games it starts), and last the
    player's gamecontrollerdb.txt, so that its lines go over the others for the same controller. The hint overrides
@@ -1002,18 +1105,18 @@ static void add_mappings(void)
    of keys and buttons, to tell a controller's button that comes as a key */
 #define INPUT_LOG_PRESSES   48
 
-static void log_joystick(int index)
+static void log_joystick(SDL_JoystickID which)
 {
 	char guid_text[33];
-	const SDL_JoystickGUID guid = SDL_JoystickGetDeviceGUID(index);
-	const char *name = SDL_JoystickNameForIndex(index);
+	const SDL_GUID guid = SDL_GetJoystickGUIDForID(which);
+	const char *name = SDL_GetJoystickNameForID(which);
 	char *mapping;
 
-	SDL_JoystickGetGUIDString(guid, guid_text, sizeof(guid_text));
-	mapping = SDL_GameControllerMappingForGUID(guid);
-	fprintf(stderr, "Joystick %d: %s, GUID %s, %s%s\n", index, name ? name : "(no name)", guid_text,
-		SDL_IsGameController(index) ? "a game controller: " : "no game controller (no mapping)",
-		SDL_IsGameController(index) && mapping ? mapping : "");
+	SDL_GUIDToString(guid, guid_text, sizeof(guid_text));
+	mapping = SDL_GetGamepadMappingForGUID(guid);
+	fprintf(stderr, "Joystick %d: %s, GUID %s, %s%s\n", (int)which, name ? name : "(no name)", guid_text,
+		SDL_IsGamepad(which) ? "a game controller: " : "no game controller (no mapping)",
+		SDL_IsGamepad(which) && mapping ? mapping : "");
 	SDL_free(mapping);
 }
 
@@ -1023,12 +1126,12 @@ static void log_press(const SDL_Event *event)
 
 	if (presses >= INPUT_LOG_PRESSES)
 		return;
-	if (event->type == SDL_KEYDOWN && !event->key.repeat)
-		fprintf(stderr, "Key %s (scancode %d)\n", SDL_GetKeyName(event->key.keysym.sym), (int)event->key.keysym.scancode);
-	else if (event->type == SDL_CONTROLLERBUTTONDOWN)
-		fprintf(stderr, "Game controller %d: %s\n", (int)event->cbutton.which,
-			SDL_GameControllerGetStringForButton((SDL_GameControllerButton)event->cbutton.button));
-	else if (event->type == SDL_JOYBUTTONDOWN)
+	if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat)
+		fprintf(stderr, "Key %s (scancode %d)\n", SDL_GetKeyName(event->key.key), (int)event->key.scancode);
+	else if (event->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN)
+		fprintf(stderr, "Game controller %d: %s\n", (int)event->gbutton.which,
+			SDL_GetGamepadStringForButton((SDL_GamepadButton)event->gbutton.button));
+	else if (event->type == SDL_EVENT_JOYSTICK_BUTTON_DOWN)
 		fprintf(stderr, "Joystick %d: button %d\n", (int)event->jbutton.which, (int)event->jbutton.button);
 	else
 		return;
@@ -1039,16 +1142,16 @@ static void log_press(const SDL_Event *event)
 /* A TV's remote, which SDL takes for a game controller (the Shield's, Android TV's, Fire TV's: "... Remote"); on
    Android also one by its buttons, whatever its name: a pad, OK (A) and back (Back), but no B and no Start (the
    Chromecast with Google TV's) */
-static bool is_remote(SDL_GameController *pad)
+static bool is_remote(SDL_Gamepad *pad)
 {
-	const char *name = SDL_GameControllerName(pad);
+	const char *name = SDL_GetGamepadName(pad);
 
 	for (const char *at = name ? name : ""; *at; at++)
 		if (SDL_strncasecmp(at, "remote", 6) == 0)
 			return true;
 #ifdef __ANDROID__
-	if (!SDL_GameControllerHasButton(pad, SDL_CONTROLLER_BUTTON_B)
-		&& !SDL_GameControllerHasButton(pad, SDL_CONTROLLER_BUTTON_START))
+	if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_EAST)
+		&& !SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_START))
 		return true;
 #endif
 	return false;
@@ -1058,7 +1161,7 @@ static bool is_remote(SDL_GameController *pad)
 /* The game controller 'which' is a TV's remote: its Back is its player's JUMP, not the pause (read_players) */
 static bool remote_back(SDL_JoystickID which)
 {
-	SDL_GameController *pad = SDL_GameControllerFromInstanceID(which);
+	SDL_Gamepad *pad = SDL_GetGamepadFromID(which);
 
 	return pad && is_remote(pad);
 }
@@ -1068,18 +1171,18 @@ static bool remote_back(SDL_JoystickID which)
 
 /* A game controller plugged in: the first player without one, but a game controller before a TV's remote (a
    player's report: the Shield's remote, found first, took player 1 from his Xbox controller) */
-static void controller_added(int which)
+static void controller_added(SDL_JoystickID which)
 {
 	for (int player = 0; player < PLAYERS; player++)
 		if (!controllers[player])
 		{
-			controllers[player] = SDL_GameControllerOpen(which);
+			controllers[player] = SDL_OpenGamepad(which);
 			if (!controllers[player] || is_remote(controllers[player]))
 				return;
 			for (int before = 0; before < player; before++)
 				if (is_remote(controllers[before]))
 				{
-					SDL_GameController *remote = controllers[before];
+					SDL_Gamepad *remote = controllers[before];
 
 					controllers[before] = controllers[player];
 					controllers[player] = remote;
@@ -1093,21 +1196,21 @@ static void controller_added(int which)
 /* The mouse's pointer, hidden over the game once it has stood still for two seconds; moving it shows it again (a
    player's suggestion, on a Mac: issue 8) */
 #define POINTER_SHOWN_MS  2000u
-static Uint32 pointer_moved;
+static Uint64 pointer_moved;
 
 static void pointer_event(const SDL_Event *event)
 {
-	if (event->type != SDL_MOUSEMOTION && event->type != SDL_MOUSEBUTTONDOWN && event->type != SDL_MOUSEWHEEL)
+	if (event->type != SDL_EVENT_MOUSE_MOTION && event->type != SDL_EVENT_MOUSE_BUTTON_DOWN && event->type != SDL_EVENT_MOUSE_WHEEL)
 		return;
 	pointer_moved = SDL_GetTicks();
-	if (SDL_ShowCursor(SDL_QUERY) == SDL_DISABLE)
-		SDL_ShowCursor(SDL_ENABLE);
+	if (!SDL_CursorVisible())
+		SDL_ShowCursor();
 }
 
 static void pointer_frame(void)
 {
-	if (SDL_GetTicks() - pointer_moved >= POINTER_SHOWN_MS && SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE)
-		SDL_ShowCursor(SDL_DISABLE);
+	if (SDL_GetTicks() - pointer_moved >= POINTER_SHOWN_MS && SDL_CursorVisible())
+		SDL_HideCursor();
 }
 #else
 #define pointer_event(event)
@@ -1128,11 +1231,11 @@ static void read_events(void)
 #endif
 		switch (event.type)
 		{
-			case SDL_QUIT:
+			case SDL_EVENT_QUIT:
 				program_stop();    /* (back to main: the game runs on a task's stack) */
 				return;
 #ifdef TMNT_HANDHELD_KEYS
-			case SDL_JOYBUTTONDOWN:
+			case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
 				if (event.jbutton.button == HANDHELD_MENU_BUTTON)
 				{
 					program_stop();    /* (MENU leaves the game, as the firmware's other games) */
@@ -1140,20 +1243,20 @@ static void read_events(void)
 				}
 				break;
 #endif
-#if defined(__ANDROID__) && defined(TMNT_CONSOLE)
-			case SDL_APP_WILLENTERBACKGROUND:
+#if (defined(__ANDROID__) || defined(SDL_PLATFORM_IOS)) && defined(TMNT_CONSOLE)
+			case SDL_EVENT_WILL_ENTER_BACKGROUND:
 				if (console_can_pause())
-					pause_requested = true;    /* (Android may end the game there: a game waits, paused) */
+					pause_requested = true;    /* (Android or iOS may end the game there: a game waits, paused) */
 				break;
 #endif
-			case SDL_KEYDOWN:
+			case SDL_EVENT_KEY_DOWN:
 				if (event.key.repeat)
 					break;
 #if defined(TMNT_HANDHELD_KEYS) && defined(TMNT_CONSOLE)
-				if (event.key.keysym.sym == SDLK_VOLUMEUP || event.key.keysym.sym == SDLK_VOLUMEDOWN)
+				if (event.key.key == SDLK_VOLUMEUP || event.key.key == SDLK_VOLUMEDOWN)
 				{
 					/* (the handheld's volume keys: OPTIONS > VOLUME's, kept) */
-					const int volume = console_settings.volume + (event.key.keysym.sym == SDLK_VOLUMEUP ? 1 : -1);
+					const int volume = console_settings.volume + (event.key.key == SDLK_VOLUMEUP ? 1 : -1);
 
 					console_settings.volume = SDL_clamp(volume, 0, 10);
 					console_settings.changed = true;
@@ -1164,66 +1267,66 @@ static void read_events(void)
 				if (console_controls_waiting() >= 0)
 				{
 					/* CONTROLS waits for a key: this one (Escape leaves the control as it was) */
-					if (event.key.keysym.sym != SDLK_ESCAPE)
-						controls_bind_key(console_controls_player(), console_controls_waiting(), event.key.keysym.scancode);
+					if (event.key.key != SDLK_ESCAPE)
+						controls_bind_key(console_controls_player(), console_controls_waiting(), event.key.scancode);
 					console_controls_bound();
 					break;
 				}
-				if (!(event.key.keysym.mod & KMOD_ALT))    /* (Alt+Enter: the full screen alone) */
-					action_key(event.key.keysym.sym);
+				if (!(event.key.mod & SDL_KMOD_ALT))    /* (Alt+Enter: the full screen alone) */
+					action_key(event.key.key);
 #ifdef TMNT_PANDORY_KEYS
-				if (pandory_select(event.key.keysym.scancode))
+				if (pandory_select(event.key.scancode))
 				{
 					actions_pressed |= ACTION_BIT(ACTION_BACK);    /* (select: Escape's) */
 					if (console_can_pause() || console_lan_playing())
 						pause_requested = true;
 				}
 #endif
-				if ((event.key.keysym.sym == SDLK_ESCAPE || event.key.keysym.sym == SDLK_AC_BACK)
+				if ((event.key.key == SDLK_ESCAPE || event.key.key == SDLK_AC_BACK)
 					&& (console_can_pause() || console_lan_playing()))
 					pause_requested = true;    /* (a LAN game's: out of it, console_lan_quit; Android's back too) */
 #else
-				if (event.key.keysym.sym == SDLK_ESCAPE)
+				if (event.key.key == SDLK_ESCAPE)
 				{
 					program_stop();
 					return;
 				}
 #endif
-				if (event.key.keysym.sym == SDLK_F11
-					|| (event.key.keysym.sym == SDLK_RETURN && (event.key.keysym.mod & KMOD_ALT)))
+				if (event.key.key == SDLK_F11
+					|| (event.key.key == SDLK_RETURN && (event.key.mod & SDL_KMOD_ALT)))
 					toggle_full_screen();
-				if (event.key.keysym.sym == SDLK_F3)
+				if (event.key.key == SDLK_F3)
 					toggle_smooth();
 				break;
 #ifdef TMNT_CONSOLE
-			case SDL_CONTROLLERBUTTONDOWN:
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
 				/* ... or a button of the game controller plugged in for that player */
 				if (console_controls_waiting() >= 0)
-					bind_button(event.cbutton.which, (SDL_GameControllerButton)event.cbutton.button);
-				else if (event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK && console_can_pause()
-					&& !remote_back(event.cbutton.which) && !console_coins_on())    /* (COINS: Back is the coin) */
-					pause_requested = true;    /* (a TV remote's: its home pauses, SDL_APP_WILLENTERBACKGROUND) */
+					bind_button(event.gbutton.which, (SDL_GamepadButton)event.gbutton.button);
+				else if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK && console_can_pause()
+					&& !remote_back(event.gbutton.which) && !console_coins_on())    /* (COINS: Back is the coin) */
+					pause_requested = true;    /* (a TV remote's: its home pauses, SDL_EVENT_WILL_ENTER_BACKGROUND) */
 				break;
-			case SDL_CONTROLLERAXISMOTION:
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 				/* ... or one of its triggers, pressed halfway */
-				if (console_controls_waiting() >= 0 && event.caxis.value >= TRIGGER_BOUND
-					&& (event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT || event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT))
-					bind_button(event.caxis.which, event.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT
+				if (console_controls_waiting() >= 0 && event.gaxis.value >= TRIGGER_BOUND
+					&& (event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || event.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER))
+					bind_button(event.gaxis.which, event.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER
 						? CONTROL_LEFT_TRIGGER : CONTROL_RIGHT_TRIGGER);
 				break;
 #endif
-			case SDL_JOYDEVICEADDED:
+			case SDL_EVENT_JOYSTICK_ADDED:
 				log_joystick(event.jdevice.which);
 				break;
-			case SDL_CONTROLLERDEVICEADDED:
-				controller_added(event.cdevice.which);
+			case SDL_EVENT_GAMEPAD_ADDED:
+				controller_added(event.gdevice.which);
 				break;
-			case SDL_CONTROLLERDEVICEREMOVED:
+			case SDL_EVENT_GAMEPAD_REMOVED:
 				for (int player = 0; player < PLAYERS; player++)
 					if (controllers[player]
-						&& SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(controllers[player])) == event.cdevice.which)
+						&& SDL_GetJoystickID(SDL_GetGamepadJoystick(controllers[player])) == event.gdevice.which)
 					{
-						SDL_GameControllerClose(controllers[player]);
+						SDL_CloseGamepad(controllers[player]);
 						controllers[player] = NULL;
 					}
 				break;
@@ -1243,7 +1346,7 @@ static void read_players(uint8_t players[PLAYERS], uint8_t *starts)
 	*starts = 0;
 	for (int player = 0; player < PLAYERS; player++)
 	{
-		SDL_GameController *pad = controllers[player];
+		SDL_Gamepad *pad = controllers[player];
 		bool start = controls_holds(player, pad, CONTROL_START);
 		uint8_t pressed = 0;
 
@@ -1254,10 +1357,10 @@ static void read_players(uint8_t players[PLAYERS], uint8_t *starts)
 			start = start || touch_start();
 		}
 #endif
-		pressed |= controls_holds(player, pad, CONTROL_LEFT) || stick(pad, SDL_CONTROLLER_AXIS_LEFTX, -1) ? TMNT_LEFT : 0;
-		pressed |= controls_holds(player, pad, CONTROL_RIGHT) || stick(pad, SDL_CONTROLLER_AXIS_LEFTX, 1) ? TMNT_RIGHT : 0;
-		pressed |= controls_holds(player, pad, CONTROL_UP) || stick(pad, SDL_CONTROLLER_AXIS_LEFTY, -1) ? TMNT_UP : 0;
-		pressed |= controls_holds(player, pad, CONTROL_DOWN) || stick(pad, SDL_CONTROLLER_AXIS_LEFTY, 1) ? TMNT_DOWN : 0;
+		pressed |= controls_holds(player, pad, CONTROL_LEFT) || stick(pad, SDL_GAMEPAD_AXIS_LEFTX, -1) ? TMNT_LEFT : 0;
+		pressed |= controls_holds(player, pad, CONTROL_RIGHT) || stick(pad, SDL_GAMEPAD_AXIS_LEFTX, 1) ? TMNT_RIGHT : 0;
+		pressed |= controls_holds(player, pad, CONTROL_UP) || stick(pad, SDL_GAMEPAD_AXIS_LEFTY, -1) ? TMNT_UP : 0;
+		pressed |= controls_holds(player, pad, CONTROL_DOWN) || stick(pad, SDL_GAMEPAD_AXIS_LEFTY, 1) ? TMNT_DOWN : 0;
 		pressed |= controls_holds(player, pad, CONTROL_ATTACK) ? TMNT_ATTACK : 0;
 		pressed |= controls_holds(player, pad, CONTROL_JUMP) ? TMNT_JUMP : 0;
 		pressed |= controls_holds(player, pad, CONTROL_SPECIAL) ? TMNT_ATTACK | TMNT_JUMP : 0;    /* (both at once) */
@@ -1267,9 +1370,9 @@ static void read_players(uint8_t players[PLAYERS], uint8_t *starts)
 		   continue) */
 		if (pad && is_remote(pad))
 		{
-			if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK))
+			if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK))
 				pressed |= TMNT_JUMP;
-			if (SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_A) && console_can_pause()
+			if (SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) && console_can_pause()
 				&& !console_start_pauses(player))
 				start = true;
 		}
@@ -1286,13 +1389,13 @@ static void read_players(uint8_t players[PLAYERS], uint8_t *starts)
 static void read_coins(void)
 {
 	static bool held[PLAYERS];
-	const Uint8 *keys = SDL_GetKeyboardState(NULL);
+	const bool *keys = SDL_GetKeyboardState(NULL);
 
 	for (int player = 0; player < PLAYERS; player++)
 	{
-		SDL_GameController *pad = controllers[player];
+		SDL_Gamepad *pad = controllers[player];
 		const bool coin = keys[SDL_SCANCODE_5 + player]
-			|| (pad && !is_remote(pad) && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK));
+			|| (pad && !is_remote(pad) && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK));
 
 		if (coin && !held[player] && console_coins_on())
 			console_coin(player);
@@ -1368,22 +1471,22 @@ static uint32_t pause_events(void)
 #endif
 		switch (event.type)
 		{
-			case SDL_QUIT:
+			case SDL_EVENT_QUIT:
 				program_stop();
 				return WINDOW_CLOSED;
-			case SDL_KEYDOWN:
+			case SDL_EVENT_KEY_DOWN:
 				if (event.key.repeat)
 					break;
 #ifdef TMNT_PANDORY_KEYS
-				if (pandory_select(event.key.keysym.scancode))
+				if (pandory_select(event.key.scancode))
 					pressed |= PAUSE_BACK;
 #endif
-				switch (event.key.keysym.sym)
+				switch (event.key.key)
 				{
 					case SDLK_UP: pressed |= ACTION_BIT(ACTION_UP); break;
 					case SDLK_DOWN: pressed |= ACTION_BIT(ACTION_DOWN); break;
 					case SDLK_RETURN: case SDLK_KP_ENTER:
-						if (event.key.keysym.mod & KMOD_ALT)
+						if (event.key.mod & SDL_KMOD_ALT)
 							toggle_full_screen();
 						else
 							pressed |= ACTION_BIT(ACTION_ACCEPT);
@@ -1393,8 +1496,8 @@ static uint32_t pause_events(void)
 					default: break;
 				}
 				break;
-			case SDL_CONTROLLERBUTTONDOWN:
-				if (event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+				if (event.gbutton.button == SDL_GAMEPAD_BUTTON_BACK)
 					pressed |= PAUSE_BACK;    /* (the button that pauses, as Escape) */
 				break;
 			default:
@@ -1445,11 +1548,14 @@ static void run_pause(void)
 
 	pause_requested = false;
 	if (audio)
-		SDL_PauseAudioDevice(audio, 1);
+		SDL_PauseAudioStreamDevice(audio);
 	read_players(held, &starts);    /* (what was held as the pause came, the START that paused too: no new press) */
 	memcpy(frozen_pixels, picture.pixels, sizeof(frozen_pixels));    /* (WIDE's whole frame: Sebas) */
 	shown.left = picture.left;
 	shown.right = picture.right;
+#ifdef TMNT_PANDORY_TEST
+	test_paused = true;
+#endif
 	for (;;)
 	{
 		uint32_t pressed = pause_events();
@@ -1477,37 +1583,40 @@ static void run_pause(void)
 		present();    /* (the line chosen, a window resized or put full screen meanwhile) */
 		wait_for_frame();
 	}
+#ifdef TMNT_PANDORY_TEST
+	test_paused = false;
+#endif
 	read_players(players, &starts);
 	console_controls_held(players);
 	actions_pressed = 0;
 	if (audio)
-		SDL_PauseAudioDevice(audio, 0);
+		SDL_ResumeAudioStreamDevice(audio);
 	next_frame = 0;    /* (the pace from here) */
 }
 #else
-static bool button(SDL_GameController *pad, SDL_GameControllerButton which)
+static bool button(SDL_Gamepad *pad, SDL_GamepadButton which)
 {
-	return pad && SDL_GameControllerGetButton(pad, which) != 0;
+	return pad && SDL_GetGamepadButton(pad, which);
 }
 
 /* the controls into the board's inputs, which it reads in the next frame (active low: a cleared bit is a pressed
    button): player 1's keys and every player's game controller */
 static void read_controls(void)
 {
-	const Uint8 *keys = SDL_GetKeyboardState(NULL);
+	const bool *keys = SDL_GetKeyboardState(NULL);
 	uint8_t coins = 0xFF;
 
 	for (int player = 0; player < PLAYERS; player++)
 	{
-		SDL_GameController *pad = controllers[player];
+		SDL_Gamepad *pad = controllers[player];
 		const bool keyboard = player == 0;
-		bool left = button(pad, SDL_CONTROLLER_BUTTON_DPAD_LEFT) || stick(pad, SDL_CONTROLLER_AXIS_LEFTX, -1);
-		bool right = button(pad, SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || stick(pad, SDL_CONTROLLER_AXIS_LEFTX, 1);
-		bool up = button(pad, SDL_CONTROLLER_BUTTON_DPAD_UP) || stick(pad, SDL_CONTROLLER_AXIS_LEFTY, -1);
-		bool down = button(pad, SDL_CONTROLLER_BUTTON_DPAD_DOWN) || stick(pad, SDL_CONTROLLER_AXIS_LEFTY, 1);
-		bool attack = button(pad, SDL_CONTROLLER_BUTTON_A);
-		bool jump = button(pad, SDL_CONTROLLER_BUTTON_B);
-		bool special = button(pad, SDL_CONTROLLER_BUTTON_X);    /* (attack and jump at once: the special attack) */
+		bool left = button(pad, SDL_GAMEPAD_BUTTON_DPAD_LEFT) || stick(pad, SDL_GAMEPAD_AXIS_LEFTX, -1);
+		bool right = button(pad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || stick(pad, SDL_GAMEPAD_AXIS_LEFTX, 1);
+		bool up = button(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) || stick(pad, SDL_GAMEPAD_AXIS_LEFTY, -1);
+		bool down = button(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) || stick(pad, SDL_GAMEPAD_AXIS_LEFTY, 1);
+		bool attack = button(pad, SDL_GAMEPAD_BUTTON_SOUTH);
+		bool jump = button(pad, SDL_GAMEPAD_BUTTON_EAST);
+		bool special = button(pad, SDL_GAMEPAD_BUTTON_WEST);    /* (attack and jump at once: the special attack) */
 		uint8_t pressed = 0;
 
 		if (keyboard)
@@ -1547,7 +1656,7 @@ static void read_controls(void)
 			pressed |= touch_controls();
 #endif
 		tmnt_board.players[player] = (uint8_t)~pressed;
-		if (keys[SDL_SCANCODE_5 + player] || button(pad, SDL_CONTROLLER_BUTTON_BACK)
+		if (keys[SDL_SCANCODE_5 + player] || button(pad, SDL_GAMEPAD_BUTTON_BACK)
 #ifdef TMNT_PANDORY_KEYS
 			|| (player < 2 && (keys[pandory_keys[player].select] || keys[pandory_keys[player].start]))    /* (START: COIN too) */
 #endif
@@ -1565,6 +1674,22 @@ static void read_controls(void)
 #endif
 		coins &= (uint8_t)~TMNT_SERVICE1;
 	tmnt_board.coins = coins;
+#ifdef TMNT_PANDORY_KEYS
+	{
+		/* (TMNT Arcade has no menu and the cabinet no Escape: both STARTs held for 2 seconds leave the game) */
+		static Uint32 both_since;
+
+		if (!(keys[pandory_keys[0].start] && keys[pandory_keys[1].start]))
+			both_since = 0;
+		else if (!both_since)
+			both_since = SDL_GetTicks() | 1u;
+		else if (SDL_GetTicks() - both_since >= 2000)
+		{
+			fprintf(stderr, "1 and 2 held: leaving\n");
+			program_stop();
+		}
+	}
+#endif
 }
 #endif
 
@@ -1581,11 +1706,12 @@ static void save_settings(void)
 	if (script || !settings_path[0] || console_lan_playing() || (output = fopen(settings_path, "w")) == NULL)
 		return;    /* (a LAN game's: the host's settings, not this device's) */
 	fprintf(output, "window_scale=%d\nfull_screen=%d\npixels=%s\ninteger_scale=%d\nwide=%s\nvsync=%d\nvolume=%d\n"
-		"fps=%d\npress_start=%s\nregion=%d\ncoins=%d\ndsw1=%02X\ndsw2=%02X\ndsw3=%02X\nname=%s\n", settings->window_scale,
-		settings->full_screen, console_pixel_names[settings->pixels], settings->integer_scale,
+		"fps=%d\npress_start=%s\nregion=%d\ncoins=%d\ndsw1=%02X\ndsw2=%02X\ndsw3=%02X\nlan_free_play=%d\nname=%s\n",
+		settings->window_scale,
+		settings->full_screen && !launcher_full_screen, console_pixel_names[settings->pixels], settings->integer_scale,
 		console_wide_names[settings->wide], settings->vsync, settings->volume, settings->fps,
 		console_press_start_names[settings->press_start], settings->region, settings->coins, settings->dsw[0],
-		settings->dsw[1], settings->dsw[2], settings->name);
+		settings->dsw[1], settings->dsw[2], settings->lan_free_play, settings->name);
 	fclose(output);
 }
 
@@ -1615,6 +1741,8 @@ static void load_settings(void)
 			settings->fps = number != 0;
 		else if (sscanf(line, "coins=%d", &number) == 1)
 			settings->coins = number != 0;
+		else if (sscanf(line, "lan_free_play=%d", &number) == 1)
+			settings->lan_free_play = number != 0;
 		else if (sscanf(line, "vsync=%d", &number) == 1)
 			settings->vsync = number != 0;
 		else if (sscanf(line, "integer_scale=%d", &number) == 1)
@@ -1656,14 +1784,14 @@ static void load_settings(void)
 /* VSYNC (OPTIONS > VIDEO): the renderer shows each frame at the screen's refresh, unless the frames run as fast as
    they can (--fast). The game keeps its own pace, the board's 59.19 frames a second (wait_for_frame): a faster screen
    (120 Hz) shows a frame twice. A device's screen keeps the system's own refresh (and the Anbernic's SDL 2.0.12 has
-   no SDL_RenderSetVSync) */
+   no SDL_SetRenderVSync) */
 static void apply_vsync(void)
 {
 #ifndef TMNT_HANDHELD
 	const bool wanted = console_settings.vsync && !fast;
 
 	if (renderer && wanted != vsync_on)
-		vsync_on = SDL_RenderSetVSync(renderer, wanted ? 1 : 0) == 0 ? wanted : false;
+		vsync_on = SDL_SetRenderVSync(renderer, wanted ? 1 : 0) ? wanted : false;
 #endif
 }
 
@@ -1683,6 +1811,10 @@ static void apply_settings(void)
 	applied_scale = console_settings.window_scale;
 	applied_full = (int)console_settings.full_screen;
 	applied_wide = console_settings.wide;
+#ifndef TMNT_HANDHELD
+	if (!console_settings.full_screen)
+		launcher_full_screen = false;    /* (a window chosen over Big Picture's full screen: the player's own, kept) */
+#endif
 #ifdef __SWITCH__
 	return;    /* (the window is the Switch's 1280 x 720 screen already. Full screen would make it SDL's desktop mode,
 	              which devkitPro's SDL has 1920 x 1080 always (SWITCH_VideoInit): the picture drawn for 1080p and
@@ -1691,7 +1823,7 @@ static void apply_settings(void)
 	if (mac_full_screen() && !full_changed)
 		return;    /* (the picture fills the screen at any size) */
 	adopt_mac_full_screen();    /* (FULL SCREEN changed there: SDL's own from here, OFF out of it) */
-	SDL_SetWindowFullscreen(window, console_settings.full_screen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+	SDL_SetWindowFullscreen(window, console_settings.full_screen);
 	if (!console_settings.full_screen)
 		SDL_SetWindowSize(window, view_width() * console_settings.window_scale,
 			TMNT_VIDEO_HEIGHT * console_settings.window_scale);
@@ -1712,6 +1844,9 @@ static bool wait_for_frame(void)
 		next_frame = now;    /* (behind by more than a few frames: the pace starts again from here) */
 	next_frame += period;
 	late = now > next_frame + period / 2;
+#ifdef TMNT_PANDORY_TEST
+	test_frame();
+#endif
 	while ((now = SDL_GetPerformanceCounter()) < next_frame)
 	{
 		const uint64_t left_ms = (next_frame - now) * 1000 / frequency;
@@ -1856,6 +1991,9 @@ static void on_frame_done(void)
 			read_events();
 			return;
 		}
+		/* (the pace from here: wait_for_frame is not reached, and with VSYNC frame_behind would hold back every
+		   picture of the crossing, its card never shown, the players' issue 24) */
+		next_frame = SDL_GetPerformanceCounter();
 		show_frame();
 		return;
 	}
@@ -1920,21 +2058,115 @@ static void on_frame_done(void)
 
 /* ---- the start ---- */
 
-/* Where the game keeps what it writes (the first run's assets): beside the executable on Windows; elsewhere the
-   user's own folder for the game (SDL_GetPrefPath: ~/.local/share/TMNT, ~/Library/Application Support/TMNT), as
-   the executable's may not be written. The caller frees it (SDL_free) */
+static char *base_folder(void)
+{
+	const char *base = SDL_GetBasePath();    /* (SDL's own text: a copy of it) */
+
+	return base ? SDL_strdup(base) : NULL;
+}
+
+#ifndef TMNT_HANDHELD
+/* RecompLauncher's folder for what the game writes (RECOMPLAUNCHER_DATA, its {data}: recompdata in the game's folder,
+   made before it starts the game or its setup step), with its separator; NULL when the game is not started by it
+   (sunset-port's). The caller frees it (SDL_free) */
+static char *launcher_folder(void)
+{
+	const char *data = SDL_getenv("RECOMPLAUNCHER_DATA");
+	const size_t length = data ? strlen(data) : 0;
+	char *folder;
+
+	if (length == 0 || (folder = SDL_malloc(length + 2)) == NULL)
+		return NULL;
+	memcpy(folder, data, length + 1);
+	if (data[length - 1] != '/' && data[length - 1] != '\\')
+		memcpy(folder + length, "/", 2);
+	return folder;
+}
+#endif
+
+/* Where the game keeps what it writes (its settings, its controls, its log, the first run's assets): where
+   RecompLauncher says when it starts the game (launcher_folder); else beside the executable on Windows; elsewhere the
+   user's own folder for the game (SDL_GetPrefPath: ~/.local/share/TMNT, ~/Library/Application Support/TMNT), as the
+   executable's may not be written, unless a portable.txt beside the game (beside the .app on macOS) asks for its
+   folder, as on Windows (simpsons-port's); on a device its own folder. The caller frees it (SDL_free) */
 static char *saves_folder(void)
 {
 #ifdef __SWITCH__
 	return SDL_strdup(SWITCH_FOLDER "/");
 #elif defined(__ANDROID__)
 	return SDL_GetPrefPath("", "TMNT");    /* (the app's own folder, its internal storage) */
-#elif defined(_WIN32) || defined(TMNT_HANDHELD)
-	return SDL_GetBasePath();    /* (a handheld's: the game's folder on its card) */
+#elif defined(SDL_PLATFORM_IOS)
+	return ios_documents();    /* (the app's Documents, the Files app's: the player can see and keep them) */
+#elif defined(TMNT_HANDHELD)
+	return base_folder();    /* (a handheld's: the game's folder on its card) */
 #else
+	char *launcher = launcher_folder();
+#ifndef _WIN32
+	const char *base = SDL_GetBasePath();
+	char beside_app[1100], probe[1200];
+	const char *place = base && app_folder(base, beside_app, sizeof(beside_app)) ? beside_app : base;
+	FILE *portable;
+#endif
+
+	if (launcher)
+		return launcher;
+#ifdef _WIN32
+	return base_folder();
+#else
+	if (place)
+	{
+		snprintf(probe, sizeof(probe), "%s" PORTABLE_FILE, place);
+		if ((portable = fopen(probe, "rb")) != NULL)
+		{
+			fclose(portable);
+			return SDL_strdup(place);
+		}
+	}
 	return SDL_GetPrefPath("", "TMNT");
 #endif
+#endif
 }
+
+#ifdef TMNT_CONSOLE
+/* The folder of the console's pictures (font.bmp, the ChevimanPorts splash), with its separator, or NULL: beside the
+   executable (in the .app's Resources on macOS and iOS); in the game's romfs on the Switch (the .nsp's or the .nro's
+   own files); on Android out of the APK, as console/draw.c reads them with fopen, which does not reach the APK's
+   assets: copied into a folder of the app's own, apart from the assets' names, so the next APK's are read again
+   (sunset-port's apk_pictures) */
+static const char *console_pictures(void)
+{
+#ifdef __SWITCH__
+	return "romfs:/";
+#elif defined(__ANDROID__)
+	static const char *const names[] = { "font.bmp", "chevimanports.bmp" };
+	static char folder[1100];
+	char *own = SDL_GetPrefPath("", "TMNT");
+
+	if (!own)
+		return NULL;
+	snprintf(folder, sizeof(folder), "%spictures/", own);
+	SDL_free(own);
+	if (!SDL_CreateDirectory(folder))
+		return folder;
+	for (size_t index = 0; index < SDL_arraysize(names); index++)
+	{
+		char picture[1200];
+		size_t size = 0;
+		void *bytes = SDL_LoadFile(names[index], &size);    /* (a relative path: the APK's assets) */
+
+		if (bytes)
+		{
+			snprintf(picture, sizeof(picture), "%s%s", folder, names[index]);
+			SDL_SaveFile(picture, bytes, size);
+			SDL_free(bytes);
+		}
+	}
+	return folder;
+#else
+	return SDL_GetBasePath();
+#endif
+}
+#endif
 
 /* The log into FILE_NAME.log in 'folder' (with its separator), the last runs' moved before it to FILE_NAME.1.log and
    FILE_NAME.2.log, the older ones dropped (simpsons-port's) */
@@ -1972,12 +2204,21 @@ static void open_log(void)
 #elif defined(__ANDROID__)
 	/* (Android's standard error goes nowhere: the log in the app's folder on the storage, Android/data/<the
 	   app>/files, where the player can read it) */
-	if (SDL_AndroidGetExternalStoragePath())
+	if (SDL_GetAndroidExternalStoragePath())
 	{
 		char folder[1100];
 
-		snprintf(folder, sizeof(folder), "%s/", SDL_AndroidGetExternalStoragePath());
+		snprintf(folder, sizeof(folder), "%s/", SDL_GetAndroidExternalStoragePath());
 		log_into(folder);
+	}
+#elif defined(SDL_PLATFORM_IOS)
+	{
+		/* (an app's standard error reaches no one: the log in its Documents, where the player puts the ROM set and the
+		   Files app shows it) */
+		char *documents = ios_documents();
+
+		log_into(documents ? documents : "");
+		SDL_free(documents);
 	}
 #elif defined(_WIN32)
 	if (_fileno(stderr) < 0)
@@ -2034,8 +2275,8 @@ static const char no_pack_in_apk[] = "";    /* (load_android_pack: the APK carri
    files and loaded from its bytes. NULL, no_pack_in_apk, or what is wrong */
 static const char *load_android_pack(void)
 {
-	SDL_RWops *packed = SDL_RWFromFile(GAME_PACK_FILE, "rb");
-	const Sint64 size = packed ? SDL_RWsize(packed) : -1;
+	SDL_IOStream *packed = SDL_IOFromFile(GAME_PACK_FILE, "rb");
+	const Sint64 size = packed ? SDL_GetIOSize(packed) : -1;
 	uint8_t *bytes = size > 0 ? malloc((size_t)size) : NULL;
 	size_t got = 0;
 	const char *problem;
@@ -2045,13 +2286,13 @@ static const char *load_android_pack(void)
 	while (bytes && got < (size_t)size)
 	{
 		/* (its bytes as the asset manager hands them: maybe fewer than asked for at a time) */
-		const size_t now = SDL_RWread(packed, bytes + got, 1, (size_t)size - got);
+		const size_t now = SDL_ReadIO(packed, bytes + got, (size_t)size - got);
 
 		if (now == 0)
 			break;
 		got += now;
 	}
-	SDL_RWclose(packed);
+	SDL_CloseIO(packed);
 	problem = !bytes || got != (size_t)size ? "The game's assets cannot be read" : assets_load_pack_bytes(bytes, got);
 	free(bytes);
 	return problem;
@@ -2065,22 +2306,24 @@ static const char *load_android_pack(void)
 
 /* A device's own folder, where the player puts the ROM set (or a pack) and the game takes the assets out of it: the
    Switch's sdmc:/switch/tmnt/ (TMNT's and TMNT Arcade's both), the handheld's PORTS/tmnt/ (beside both
-   executables), Android's app folder on its storage (Android/data/<the app>/files/, where its log is). The caller
-   frees it (SDL_free) */
+   executables), Android's app folder on its storage (Android/data/<the app>/files/, where its log is), iOS's app's
+   Documents (the Files app's, each game its own). The caller frees it (SDL_free) */
 static char *device_folder(void)
 {
 #ifdef __SWITCH__
 	return SDL_strdup("sdmc:/switch/tmnt/");
 #elif defined(__ANDROID__)
-	const char *storage = SDL_AndroidGetExternalStoragePath();
+	const char *storage = SDL_GetAndroidExternalStoragePath();
 	const size_t length = storage ? strlen(storage) + 2 : 1;
 	char *folder = SDL_malloc(length);
 
 	if (folder)
 		snprintf(folder, length, "%s%s", storage ? storage : "", storage ? "/" : "");
 	return folder;
+#elif defined(SDL_PLATFORM_IOS)
+	return ios_documents();
 #else
-	return SDL_GetBasePath();
+	return base_folder();
 #endif
 }
 
@@ -2120,8 +2363,16 @@ static bool device_assets(char *found, size_t size, char *problem, size_t proble
 			}
 		}
 		if (!source[0])
+#ifdef SDL_PLATFORM_IOS
+			/* (the app's Documents as the player finds it: in the Files app, or from a computer) */
+			snprintf(problem, problem_size, "No ROM set: put " ROM_SET_FILE " (MAME's tmnt set) in this game's folder, in "
+				"the Files app: On My iPhone (On My iPad) > " TITLE ". From a computer: Finder (or the Apple Devices app "
+				"on Windows), the device, Files, " TITLE ". Then start the game again: the first start takes the game's "
+				"assets out of it (some seconds).");
+#else
 			snprintf(problem, problem_size, "No ROM set: put " ROM_SET_FILE " (MAME's tmnt set) in %s, and start the game "
 				"again. The first start takes the game's assets out of it (some seconds).", place);
+#endif
 		else
 		{
 			fprintf(stderr, "The assets out of %s into %s\n", source, found);
@@ -2155,11 +2406,12 @@ static bool find_assets(char *found, size_t size)
 #else
 /* The game's assets into 'found': the pack or the folder 'assets' beside the executable (beside the .app on macOS),
    in the folder of what the game keeps or in the current folder; with none (or a folder of another version), the
-   first run's, in the folder of what the game keeps. false when the first run's window was closed before a ROM set
-   came */
+   first run's, in the folder of what the game keeps: from the set --game names, with no window, else first_run's.
+   false when the first run's window was closed before a ROM set came */
 static bool find_assets(char *found, size_t size)
 {
-	char *base = SDL_GetBasePath(), *saves = saves_folder();
+	const char *base = SDL_GetBasePath();
+	char *saves = saves_folder();
 	char beside_app[1100];
 	const bool in_app = app_folder(base, beside_app, sizeof(beside_app)) != 0;
 	const char *places[4];
@@ -2195,9 +2447,18 @@ static bool find_assets(char *found, size_t size)
 	{
 		if (!stale)
 			snprintf(found, size, "%sassets", saves ? saves : (base ? base : ""));
-		ready = first_run(TITLE, base, in_app ? beside_app : NULL, saves, found) != 0;    /* (the ROM set beside it) */
+		if (rom_set_option)
+		{
+			/* (the set --game names: what is wrong with it said, and the window asks for one) */
+			const char *failed = game_assets_extract(rom_set_option, found);
+
+			ready = failed == NULL;
+			if (failed)
+				fprintf(stderr, "%s: %s\n", rom_set_option, failed);
+		}
+		if (!ready)
+			ready = first_run(TITLE, base, in_app ? beside_app : NULL, saves, found) != 0;    /* (the ROM set beside it) */
 	}
-	SDL_free(base);
 	SDL_free(saves);
 	return ready;
 }
@@ -2243,6 +2504,71 @@ static void fail(const char *message)
 	exit(1);
 }
 
+#ifndef TMNT_HANDHELD
+/* RecompLauncher's Big Picture, its full-screen view for a controller and the couch, starts the game (its
+   RECOMPLAUNCHER_MODE): the game full screen too, as players there expect (simpsons-port's). Not in a scripted run */
+static bool launcher_big_picture(bool scripted)
+{
+	const char *mode = SDL_getenv("RECOMPLAUNCHER_MODE");
+
+	return !scripted && mode && strcmp(mode, "bigpicture") == 0;
+}
+
+/* --prepare --game=SET (or --game SET): RecompLauncher's setup step (recomplauncher.json's prepare). The assets taken
+   out of the ROM set SET into the folder 'assets' of what the game keeps (saves_folder: the launcher's {data}), with no
+   window and before SDL starts, how far it is on the standard output as the launcher reads it ("progress 0.3 ...")
+   (sunset-port's). 0 when the assets are there (taken out now, or already this version's: a new release of the game
+   runs it again); PREPARE_NO_SET without --game and no assets; PREPARE_WRONG_SET when none came out of SET, said in
+   the launcher's "wrong-input game" line */
+static int prepare(int argc, char **argv)
+{
+	const char *given = NULL, *failed;
+	char *saves = saves_folder();
+	char folder[1100], layout[1200];
+
+	for (int index = 1; index < argc; index++)
+		if (strcmp(argv[index], "--game") == 0 && index + 1 < argc)
+			given = argv[++index];
+		else if (strncmp(argv[index], "--game=", 7) == 0)
+			given = argv[index] + 7;
+	snprintf(folder, sizeof(folder), "%sassets", saves ? saves : "");
+	SDL_free(saves);
+	printf("progress 0.1 Looking for the game's assets\n");
+	fflush(stdout);
+	snprintf(layout, sizeof(layout), "%s/data/layout.txt", folder);
+	if (exists(layout) && !assets_of_another_version(folder))
+	{
+		printf("progress 1 Already built\n");
+		return 0;
+	}
+	if (!given || !given[0])
+	{
+		printf("--prepare takes the ROM set: --game=tmnt.zip\n");
+		return PREPARE_NO_SET;
+	}
+	if (!SDL_GetPathInfo(given, NULL))
+	{
+		printf("wrong-input game There is no file or folder at %s. Pick MAME's tmnt set (World 4 Players): tmnt.zip or the"
+			" folder with its files.\n", given);
+		return PREPARE_WRONG_SET;
+	}
+	printf("progress 0.3 Taking the graphics and sounds out of the ROM set\n");
+	fflush(stdout);
+	if ((failed = game_assets_extract(given, folder)) != NULL)
+	{
+		/* (first_run.c's words, which start in lowercase: a file of the set missing says it is not the set) */
+		if (strncmp(failed, "no ", 3) == 0)
+			printf("wrong-input game Not the set: %s", failed);
+		else
+			printf("wrong-input game %c%s", SDL_toupper((unsigned char)failed[0]), failed + 1);
+		printf(". Pick MAME's tmnt set (World 4 Players): tmnt.zip or the folder with its files.\n");
+		return PREPARE_WRONG_SET;
+	}
+	printf("progress 1 The graphics and sounds are ready\n");
+	return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	char assets_path[1100];
@@ -2253,6 +2579,11 @@ int main(int argc, char **argv)
 	char message[1200];
 	int scale = WINDOW_SCALE;
 
+#ifndef TMNT_HANDHELD
+	for (int index = 1; index < argc; index++)
+		if (strcmp(argv[index], "--prepare") == 0)
+			return prepare(argc, argv);    /* (no window, no SDL: the assets alone) */
+#endif
 	for (int index = 1; index < argc; index++)
 	{
 		if (strcmp(argv[index], "--script") == 0 && index + 1 < argc)
@@ -2269,6 +2600,12 @@ int main(int argc, char **argv)
 			service = true;
 		else if (strcmp(argv[index], "--assets") == 0 && index + 1 < argc)
 			assets = argv[++index];
+#ifndef TMNT_HANDHELD
+		else if (strcmp(argv[index], "--game") == 0 && index + 1 < argc)
+			rom_set_option = argv[++index];
+		else if (strncmp(argv[index], "--game=", 7) == 0)
+			rom_set_option = argv[index] + 7;
+#endif
 		else if (strcmp(argv[index], "--write-pack") == 0 && index + 1 < argc)
 			pack_path = argv[++index];
 		else
@@ -2283,24 +2620,32 @@ int main(int argc, char **argv)
 #ifdef __ANDROID__
 	SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");    /* (back is the menus' back, never the end) */
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");          /* (fingers are the touch controls, not the mouse) */
-	SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
 	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
-#ifdef _WIN32
-	/* Direct3D 11 for the picture on Windows (SDL 2's first is Direct3D 9: Sebas, "pone por default que use dx11"):
-	   its swap chain is DXGI's flip model, the frames' pace steadier in a window with VSYNC, and Alt+Tab or the full
-	   screen lose none of its textures. SDL takes the others where it cannot start, and SDL_RENDER_DRIVER in the
-	   environment still chooses; a renderer named by the hint has SDL's batching off unless it is asked for */
-	SDL_SetHint(SDL_HINT_RENDER_DRIVER, "direct3d11");
-	SDL_SetHint(SDL_HINT_RENDER_BATCHING, "1");
+#ifdef SDL_PLATFORM_IOS
+	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");          /* (fingers are the touch controls, not the mouse) */
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+	SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");     /* (dimmed, and a first swipe from the bottom only shows it) */
+	SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "playback");       /* (AVAudioSession's playback: heard with the ringer off) */
 #endif
 	add_mappings();
-	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0)
+	if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
 	{
 		snprintf(message, sizeof(message), "The window cannot be opened: %s", SDL_GetError());
 		fail(message);
 	}
-	fprintf(stderr, "Game controllers: %d mappings\n", SDL_GameControllerNumMappings());
+	{
+		int mappings = 0;
+
+		SDL_free(SDL_GetGamepadMappings(&mappings));
+		fprintf(stderr, "SDL %d.%d.%d\n", SDL_VERSIONNUM_MAJOR(SDL_GetVersion()),
+			SDL_VERSIONNUM_MINOR(SDL_GetVersion()), SDL_VERSIONNUM_MICRO(SDL_GetVersion()));
+		fprintf(stderr, "Game controllers: %d mappings\n", mappings);
+	}
+#ifdef SDL_PLATFORM_IOS
+	SDL_AddEventWatch(ios_app_events, NULL);    /* (the background, as it comes: nothing drawn there) */
+	SDL_DisableScreenSaver();                   /* (no dimming nor locking while a game controller plays) */
+#endif
 #ifdef TMNT_CONSOLE
 	{
 		char *saves = saves_folder();
@@ -2311,6 +2656,13 @@ int main(int argc, char **argv)
 		snprintf(controls_path, sizeof(controls_path), "%s" CONTROLS_FILE, saves ? saves : "");
 		SDL_free(saves);
 		load_settings();
+#ifndef TMNT_HANDHELD
+		if (launcher_big_picture(script_path != NULL) && !console_settings.full_screen)
+		{
+			console_settings.full_screen = true;    /* (this time: tmnt.ini keeps its window, save_settings) */
+			launcher_full_screen = true;
+		}
+#endif
 		controls_open(controls_path);
 		scale = console_settings.window_scale;
 #ifdef TMNT_HANDHELD
@@ -2380,54 +2732,65 @@ int main(int argc, char **argv)
 
 #ifdef __SWITCH__
 	(void)scale;
-	window = SDL_CreateWindow(TITLE, 0, 0, 1280, 720, 0);    /* (the Switch's screen, whole) */
+	/* (the Switch's screen, whole. OPENGL: devkitPro's SDL 3 loads EGL only for a window that asks for it, and its
+	   Switch window is an EGL surface always; without it SDL_CreateWindow fails, "EGL not initialized", issue 27) */
+	window = SDL_CreateWindow(TITLE, 1280, 720, SDL_WINDOW_OPENGL);
 #elif defined(TMNT_HANDHELD_KEYS)
 	(void)scale;
-	window = SDL_CreateWindow(TITLE, 0, 0, 640, 480, SDL_WINDOW_FULLSCREEN_DESKTOP);    /* (the handheld's, whole) */
+#ifdef TMNT_PANDORY_TEST
+	window = test_window(TITLE);
+#else
+	window = SDL_CreateWindow(TITLE, 640, 480, SDL_WINDOW_FULLSCREEN);    /* (the handheld's, whole) */
+#endif
 #elif defined(__ANDROID__)
 	(void)scale;
 	/* (the phone's whole screen: full screen is SDL's immersive mode, the system's bars hidden. A window would leave
 	   them over the picture, Android 15 drawing the app under them: a player's OnePlus 12, the score cut) */
-	window = SDL_CreateWindow(TITLE, 0, 0, 1280, 720, SDL_WINDOW_FULLSCREEN_DESKTOP);
+	window = SDL_CreateWindow(TITLE, 1280, 720, SDL_WINDOW_FULLSCREEN);
+#elif defined(SDL_PLATFORM_IOS)
+	(void)scale;
+	/* (the whole screen at its own pixels (HIGH_PIXEL_DENSITY: the touch controls' size by the screen's density,
+	   touch.c, in those pixels), the status bar hidden (BORDERLESS)) */
+	window = SDL_CreateWindow(TITLE, 1280, 720, SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS
+		| SDL_WINDOW_HIGH_PIXEL_DENSITY);
 #else
-	window = SDL_CreateWindow(TITLE, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-		view_width() * scale, TMNT_VIDEO_HEIGHT * scale, SDL_WINDOW_RESIZABLE);
+	window = SDL_CreateWindow(TITLE, view_width() * scale, TMNT_VIDEO_HEIGHT * scale, SDL_WINDOW_RESIZABLE);
 #endif
-	renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_TARGETTEXTURE) : NULL;
-	if (!renderer)
-		renderer = window ? SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE) : NULL;
-#if defined(_WIN32) || defined(TMNT_PANDORY_KEYS)
-	{
-		SDL_RendererInfo info;
-
-		if (renderer && SDL_GetRendererInfo(renderer, &info) == 0)
-			fprintf(stderr, "Renderer: %s\n", info.name);    /* (the log says which one came: a player's question) */
-	}
-#endif
+	/* The platform's first renderer that starts, SDL's own in software the last of them. On Windows that is Direct3D
+	   11 (Sebas, "pone por default que use dx11"): SDL 3's first there, where SDL 2's was Direct3D 9 and the game
+	   asked for this one by a hint. Its swap chain is DXGI's flip model, the frames' pace steadier in a window with
+	   VSYNC, and Alt+Tab or the full screen lose none of its textures. SDL_RENDER_DRIVER in the environment still
+	   chooses; the log says which one came */
+	renderer = window ? SDL_CreateRenderer(window, NULL) : NULL;
+	if (renderer)
+		fprintf(stderr, "Renderer: %s\n", SDL_GetRendererName(renderer));    /* (which one came: a player's question) */
 	texture = frame_texture(false);
 	if (!texture)
 	{
 		snprintf(message, sizeof(message), "The window cannot be opened: %s", SDL_GetError());
 		fail(message);
 	}
+#if !defined(TMNT_CONSOLE) && !defined(TMNT_HANDHELD)
+	if (launcher_big_picture(script_path != NULL))
+		SDL_SetWindowFullscreen(window, true);    /* (TMNT's: its settings, above) */
+#endif
 #ifdef TMNT_TOUCH
 	{
 #ifdef __ANDROID__
-		char *base = SDL_strdup("");    /* (the APK's assets, which SDL's files read by a relative path) */
+		const char *base = "";    /* (the APK's assets, which SDL's files read by a relative path) */
 #else
-		char *base = SDL_GetBasePath();
+		const char *base = SDL_GetBasePath();
 #endif
 
 		touch_open(renderer, base ? base : "");
-		SDL_free(base);
 	}
 #endif
-#if defined(__ANDROID__) && defined(TMNT_CONSOLE)
+#if (defined(__ANDROID__) || defined(SDL_PLATFORM_IOS)) && defined(TMNT_CONSOLE)
 	{
 		/* WIDE as the phone's screen is at the start (follow_screen: again as it changes) */
 		int out_width = 0, out_height = 0;
 
-		SDL_GetRendererOutputSize(renderer, &out_width, &out_height);
+		SDL_GetRenderOutputSize(renderer, &out_width, &out_height);
 		if (out_height <= 0)
 			console_settings.wide = WIDE_16_9;
 		follow_screen(out_width, out_height);
@@ -2436,11 +2799,6 @@ int main(int argc, char **argv)
 	SDL_RaiseWindow(window);    /* (the keyboard's: after the first run's window closed, another may have had it) */
 
 	tmnt_sound_set_hashing(sound_hashes != NULL);    /* (the frames' sound hashes are for --sound-hashes alone) */
-	{
-		const char *neon = getenv("TMNT_NEON");
-
-		tmnt_video_set_neon(!(neon && *neon == '0'));    /* (NEON's tile rows, where there is NEON: TMNT_NEON=0 off) */
-	}
 	{
 		const char *problem = game_reset(service, true);
 
@@ -2452,13 +2810,14 @@ int main(int argc, char **argv)
 	}
 #ifdef TMNT_CONSOLE
 	{
-		/* (the menus' letters beside the executable) */
-		char *base = SDL_GetBasePath();
+		/* (the menus' letters and the splash beside the executable; CONTROLS' pictures) */
+		const char *base = SDL_GetBasePath();
+		const char *pictures = console_pictures();
 
-		if (!console_attach(base))
-			fprintf(stderr, "%sfont.bmp cannot be read: the menus have no letters\n", base ? base : "");
+		if (!console_attach(pictures))
+			fprintf(stderr, "%sfont.bmp or chevimanports.bmp cannot be read: the menus' letters or the splash left "
+				"out\n", pictures ? pictures : "");
 		load_prompts(base);
-		SDL_free(base);
 		apply_settings();
 	}
 #endif
@@ -2489,7 +2848,7 @@ int main(int argc, char **argv)
 		fclose(sound_hashes);
 	tmnt_script_free(script);
 	if (audio)
-		SDL_CloseAudioDevice(audio);
+		SDL_DestroyAudioStream(audio);    /* (its device with it) */
 	if (crt_overlay)
 		SDL_DestroyTexture(crt_overlay);
 	if (scaled)

@@ -23,8 +23,8 @@
 typedef struct
 {
 	char rom[PORTS_PATH_SIZE];      /* the arcade ROM set: tmnt.zip, or a folder of its files */
-	char build[PORTS_PATH_SIZE];    /* the games' Anbernic build: TMNT.sh, TMNT Arcade.sh, tmnt/TMNT, tmnt/TMNT Arcade and
-	                                   tmnt/input_prompts.bmp */
+	char build[PORTS_PATH_SIZE];    /* the games' Anbernic build: TMNT.sh, TMNT Arcade.sh, tmnt/TMNT, tmnt/TMNT Arcade,
+	                                   tmnt/input_prompts.bmp and tmnt/chevimanports.bmp */
 	char out[PORTS_PATH_SIZE];      /* the folder PORTS goes in, with its separator: the card's Roms, or any */
 } ports_inputs;
 

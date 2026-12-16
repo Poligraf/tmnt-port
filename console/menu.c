@@ -44,7 +44,7 @@
 #define VERSION_Y           212
 #define VERSION_MARGIN      3            /* its right edge, to the window's */
 /* WIDE's columns the window leaves out at each side: 16:9's picture 416 columns, the window's the middle 398; 16:10's
-   384, the middle 358 (ports/sdl2's view_width; Sebas: "en options esta mal la version", cut at the right) */
+   384, the middle 358 (ports/sdl's view_width; Sebas: "en options esta mal la version", cut at the right) */
 static const int wide_crops[WIDE_KINDS] = { 0, 9, 0, 13 };
 #define PAGE_Y              28           /* OPTIONS' heading, and its pages' */
 #define LINE_Y              52           /* and its first line */
@@ -378,12 +378,15 @@ static void way_page(uint32_t pressed)
 
 /* ---- LAN (guideline 20: lan.c) ---- */
 
-/* LAN: HOST, JOIN, NAME, BACK, over BEST 10 PLAYERS' picture as OPTIONS; what went wrong last under them. NAME:
+/* LAN: HOST, JOIN, NAME, CONTINUES, BACK, over BEST 10 PLAYERS' picture as OPTIONS; what went wrong last under
+   them. CONTINUES (players' issue 29; Sebas: "en el home del multiplayer, para que la partida tenga esa feature"): 3,
+   Splinter Way's, or FREE PLAY, no end to them, in the rooms this device hosts (its START gives it to every device;
+   JOIN shows it by the room). NAME:
    UP and DOWN change the letter, LEFT and RIGHT go to the one beside it, ACCEPT keeps the name, BACK leaves it as it
    was (as outrunners-port's). JOIN: the rooms found, one picked; the room: its devices, the host's START (two
    devices or more) and LEAVE */
-enum { LAN_HOST, LAN_JOIN, LAN_NAME, LAN_BACK, LAN_ITEMS };
-static const char *const lan_items[LAN_ITEMS] = { "HOST", "JOIN", "NAME", "BACK" };
+enum { LAN_HOST, LAN_JOIN, LAN_NAME, LAN_CONTINUES, LAN_BACK, LAN_ITEMS };
+static const char *const lan_items[LAN_ITEMS] = { "HOST", "JOIN", "NAME", "CONTINUES", "BACK" };
 static const char name_letters[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-";
 static char name_edit[CONSOLE_NAME_LENGTH + 1];    /* NAME: the name being written */
 static int name_at;
@@ -432,6 +435,12 @@ static void lan_page(uint32_t pressed)
 	{
 		console_lan_leave();
 		open_page(PAGE_MENU, MENU_LAN);
+		return;
+	}
+	if (console.choice == LAN_CONTINUES && (change(pressed) || picked(pressed)))
+	{
+		console_settings.lan_free_play = !console_settings.lan_free_play;
+		console_settings.changed = true;    /* (the port keeps it) */
 		return;
 	}
 	if (!picked(pressed))
@@ -1048,6 +1057,13 @@ static bool music_playing(void)
 	return false;
 }
 
+/* Whether the game's demo sounds are heard: queue_sound lets them through with the test mode's switch, in a game, or
+   with DEMO SOUND on as the game's own copy of the switch has it (demo_sounds) */
+static bool demo_sounds_heard(void)
+{
+	return (dip_switches_3 & 4u) != 0u || game_on != 0u || demo_sounds != 0u;
+}
+
 /* The title's logo coming in (the banner dropping, TURTLES sliding in): while it does, the menu takes no action
    (Sebas: "no tendria que moverse nada mientras se esta animando"), and a press of attack, START or jump puts the logo
    in its place at once (the title's own steps run on to their end), as the arcade's START skips nothing: the menu's
@@ -1215,7 +1231,17 @@ void menu_frame(uint32_t pressed, const uint32_t player_pressed[CONSOLE_PLAYERS]
 	if (console.page == PAGE_SOUND_TEST)
 		;    /* (its own sounds: the menus' song again after it, if another sounded) */
 	else if (console.page == PAGE_CHOICE)
+	{
+		/* (the coin's screen sends the title music's stop and its song with queue_sound, as the demo's sounds, which
+		   DEMO SOUND off leaves out; the turtle choice is a menu, its song whatever DEMO SOUND says: then the menus
+		   send both, as the coin's screen would) */
+		if (song != COIN_SCREEN_SONG && !demo_sounds_heard())
+		{
+			queue_sound_command(TITLE_MUSIC_STOP);
+			queue_sound_command(COIN_SCREEN_SONG);
+		}
 		song = COIN_SCREEN_SONG;
+	}
 	else if (console.page == PAGE_STARTING)
 		song = 0u;
 	else if (song != MENU_SONG || (++song_frames > SONG_START_FRAMES && !music_playing()))
@@ -1338,6 +1364,7 @@ static void lan_overlay(void)
 	option_line(lan_items, LAN_HOST, NULL);
 	option_line(lan_items, LAN_JOIN, NULL);
 	option_line(lan_items, LAN_NAME, own_name());
+	option_line(lan_items, LAN_CONTINUES, console_settings.lan_free_play ? "FREE PLAY" : "3");
 	option_line(lan_items, LAN_BACK, NULL);
 	if (problem)
 		draw_game_letters_centred(target, LINE_Y + (LAN_ITEMS + 1) * LINE_STEP, 1, CHOSEN_COLOUR, problem);

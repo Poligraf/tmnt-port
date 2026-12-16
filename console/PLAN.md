@@ -125,7 +125,7 @@ OutRunners; **Splinter Way** is its modes of the port's own, a menu of its own, 
   definitions as `CONSOLE_ORIGINAL(name)` (src/ differs only there, and in their declarations in game.h):
   `run_attract`, `title_turtles_slide_in`, `draw_best_players`, `message_insert_coin`.
   CMake builds `tmnt_console_game` (the decompiled C, the runtime's game files and console/*.c, `TMNT_CONSOLE`),
-  `TMNT` (ports/sdl2 with the console) and `tmnt_console_headless` (`--actions FILE`: the menus' actions and the
+  `TMNT` (ports/sdl with the console) and `tmnt_console_headless` (`--actions FILE`: the menus' actions and the
   players' START by frame; `--video-dump FRAME ... --video-dir DIR`: the frames with the console's picture
   over them, as BMP, and where the console stands on the standard output; `tests/console/` holds the actions of a
   few runs). The Windows package holds `TMNT.exe` beside `TMNT Arcade.exe`. TMNT Arcade is the same program: the
@@ -146,7 +146,8 @@ OutRunners; **Splinter Way** is its modes of the port's own, a menu of its own, 
   it and light it (Sebas: not grey before them): the game's own objects (the turtles' slots) with their own walk
   (`turtle_animation_sets`, routine 1, state 0), stepped on and drawn by the game's sprite engine with area 0's
   palettes, drawn again by the console over the logo. Then the coin's sound (PCM effect 86; Sebas, after hearing
-  it and speech A2 in each other's place); START or attack skips it.
+  it and speech A2 in each other's place); START or attack skips it. After it the ChevimanPorts splash (Sebas,
+  10-12-2026), as sunset-port's.
 - **19, 11: the menu's screen.** The title's logo on its light blue, `title_turtles_slide_in` printing of the
   title's copyright lines only "© KONAMI 1989" (the game's text, its colour, a row higher than the title's: room
   under it), and "@cheviman" under it in small letters of the console's own (5 pixels high). The menu under the
@@ -193,7 +194,7 @@ OutRunners; **Splinter Way** is its modes of the port's own, a menu of its own, 
   TEST: MUSIC by the names music.txt gives the songs (the title music too), EFFECT (FM 01-41, PCM 80-93), VOICE (the
   uPD7759's samples 00-35, speech_NN), STOP; the menus' song again after it. FPS: the frames a second at the top right
   and in the window's title. Settings in tmnt.ini (wide=, fps= besides).
-- **CONTROLS**: each of the four players' keys and game controller buttons (ports/sdl2/controls.c, controls.ini beside
+- **CONTROLS**: each of the four players' keys and game controller buttons (ports/sdl/controls.c, controls.ini beside
   the executable, as outrunners-port's): < PLAYER N > on top, UP DOWN LEFT RIGHT ATTACK JUMP START with the pictures of
   their keys and first button (Kenney's Input Prompts Pixel, CC0, input_prompts.bmp), DEFAULTS, BACK; a control picked
   takes the next key or button (Escape leaves it). Defaults: MAME's keys for the four players, every pad's A B and Start.
@@ -499,7 +500,7 @@ are outrunners-port's: Winsock, POSIX, libnx).
   (tmnt_video_set_fixed_band, runtime/src/video.c: the port's, as all of WIDE), and wide.c keeps it in the middle
   of the picture: (right - left) / 2 columns further right. The 18 scenarios identical (no WIDE there).
 - A game controller before a TV's remote (a Shield's, which Android reports as a game controller and comes first:
-  the player's Xbox controller played player 2): ports/sdl2/main.c's controller_added.
+  the player's Xbox controller played player 2): ports/sdl/main.c's controller_added.
 - Android's window full screen (SDL's immersive mode: TMNT Arcade's opened as a window, Android 15 drawing it under
   the system's bars), and a device's settings always full screen.
 - WIDE 16:10 (a player's request, for the Steam Deck's 1280 x 800): WIDE_16_10, 32 columns more at each side (frames
@@ -510,7 +511,7 @@ are outrunners-port's: Winsock, POSIX, libnx).
 ## VSYNC (07-11-2026: Sebas, "tenemos que hacer el modo vsync en el modo consola")
 
 - OPTIONS > VIDEO > VSYNC, ON by default (as outrunners-port's), kept in tmnt.ini: the renderer shows each frame at
-  the screen's refresh (SDL_RenderSetVSync, ports/sdl2/main.c's apply_vsync), the game keeping its own pace, the
+  the screen's refresh (SDL_RenderSetVSync, ports/sdl/main.c's apply_vsync), the game keeping its own pace, the
   board's 59.19 frames a second (wait_for_frame); a frame a whole frame behind that pace is not shown
   (frame_behind), so the game and its sound never wait for the screen. Not with --fast. On the devices the line is
   not there: their screens keep the system's refresh (and the Anbernic's SDL 2.0.12 has no SDL_RenderSetVSync).
@@ -656,3 +657,81 @@ are outrunners-port's: Winsock, POSIX, libnx).
   (each boss's leftmost screen x; the board's left edge 0x60 = 96): Rocksteady and Bebop 127-128 in 4:3, 32-37 in
   16:9 and 20:9 (areas 3 and 4); Shredder 145, 98, 64 (area 8); Stockman 194 in 4:3, 119 in 20:9 (where his flight
   took him); seen drawn whole on the floor in the side. 4:3's hashes identical; the arcade's scenarios identical.
+- **WIDE, the skateboards' helicopters at the left** (issue 30, on the Steam Deck and the Switch: "after killing the
+  first 2 helicopter enemies ... an endless loop of shadows of helicopter enemies that never appear", the road never
+  ending): a helicopter (kind 43) that comes in at the left, flipped, is put past the wider screen's left side
+  (spawn_enemies, as the enemies that come in by themselves), where the game's screen x, unsigned and 0x60 at the
+  board's left edge, goes under 0. helicopter_fly read it as past the right edge: it flew the helicopter on to the
+  left, away from the turtles (its screen x down 1 a frame, -4000 by the road's end), and its way out (the screen's
+  x under 0x10) never came; enemies_on_screen and helicopter_count stayed at 3, and the road, its spawn list at its
+  end, waits for 0. wide.c's helicopter_fly, the game's own with its screen x compared signed and its way out as far
+  past the wider screen's left side as the board's 0x10 is past the board's. Checked with the headless (level select,
+  AREA 7, Leonardo walking and attacking, HEALTH INFINITE): before, in 16:10 the road had not ended at 20000 frames,
+  three helicopters past the left side; now it ends in 16:9, 20:9 and 16:10 (some 6400 to 6600 frames of it; 4:3
+  10560 with this run), and in 20:9 the helicopter at the left flies in from the side to the turtles, its shadow
+  under it. 4:3's hashes identical (12000 frames); 16:10's to the first helicopter at the left (frame 974).
+- **WIDE, the game's screen edges moved by its sides** (24-11-2026, Sebas: "en el de los simpsons hicimos una macro
+  para los tamaños, asi no hay que ver nivel por nivel la entrada y salida de los enemigos, revisate eso entero contra
+  este, porque seguro hay mas problemas"): the decompilation names the 12 places where the code takes an object away,
+  stops it, keeps it in or pushes it back at a side by PAST_LEFT, PAST_RIGHT and X_BETWEEN (support.h, the board's
+  edges 0x60 and 0x1A0; symbols.txt's constant lines for a signed compare, window lines for an unsigned one; merge
+  8db561b, core 7a8a8ee): update_object_screen_place, helicopter_fly, car_hit_box_move, flying_drone_keep_in_area,
+  turtle_jump_in_step, technodrome_ball_bounce, turtle_exit_highway, turtle_fall_in, foot_car_drive,
+  enemy_keep_on_screen and missile_fly. The places inside the screen, like doors at 0x100, the soldier with his back
+  turned at 0x140, the bomber at 0x160, the pizza's announcement at 0x170, the ripple's patrol 0xA0-0x160, and where
+  the Foot soldiers and Roadkill Rodney attack from, were kept as the board's numbers, per Sebas's choice on 13-11.
+  The local worker found 65 comparisons of a screen x with a number in 52 functions, each read and classed, with each
+  edge one checked in the code before it was named. wide.c's screen_more_left and screen_more_right are the sides at
+  each frame's end in console_wide_frame; its update_object_screen_place is gone, as the game's own does it now;
+  wide_bosses.c's enemy_keep_on_screen and missile_fly call the game's own with the board's edges where there is no
+  room for the bosses, using WITH_BOARD_EDGES; helicopter_fly stays, as its other comparisons of two screen x are
+  signed. In play, the building site's start in area 7 had the Mousers carrying Splinter off walk out of sight in
+  WIDE's right side, gone at 0x1C0, past the board's edge but in sight; now they leave by the wider picture's edge,
+  and the area's start waits for them as on the board. The highway's Foot car, the skateboards' helicopters and
+  drones, and the Technodrome's balls in 20:9 behave the same way. A new check, --wide-check, also says each object
+  gone in sight, in WIDE's sides or on the board's 320, with its routine, via console_wide_gone_check. Every area from
+  the level select, with Leonardo walking, attacking and jumping and HEALTH INFINITE for 25000 frames, was run in
+  16:9, 20:9 and 16:10; what goes in the sides also goes on the board, with the few that went more in the sides being
+  natural ends like the sewer's ripples, a rocket soldier hit and dying, and an oil drum's blast. 4:3's state hashes
+  were identical in every area for 25000 frames each; WIDE's were identical in areas 0 to 4 and 9, changed in 5 to 8
+  by the places named, and the arcade's 18 scenarios were identical.
+- **WIDE, the car street's parked car** (issue 32, on the Switch: "the moving car appearing above the other cars just
+  right before it moves", area 3-2): the sedan that drives off (kind 35, parked_car) is a picture of 22 by 14 tiles
+  drawn into layer A at the ring's pixels 320 to 495 with the layer's x at 0, then kept with the object by that x
+  (parked_car_follow_object: the object's screen x plus the layer's x stays what it was at the draw). The game draws it
+  a frame after it puts the object in its margin past the board's right edge, at the screen's x 446; WIDE puts the
+  scenery in earlier (put_scenery_early: at 493 in 16:9, 533 in 20:9), and the picture stood 47 or 87 pixels left of
+  its place, over the green truck, until it drove off. wide.c's parked_car_draw (console/replaced.txt) keeps the game's
+  sum with the object where it stands, and parked_car_window draws layer A, which holds the car alone on that street,
+  only where the picture is while the car is there (its other turn of the ring would show in the left side: 176 pixels
+  against the ring's 96 past 16:9's screen). Checked with the headless (the Konami code's AREA 5, Leonardo walking and
+  attacking): in 16:9 and 20:9 the sedan comes in at the right edge and waits by the truck as in 4:3, nothing of it at
+  the left, and drives off the same; 4:3 untouched (the console's version does nothing without WIDE's sides).
+- **The ChevimanPorts splash after the Konami presentation** (Sebas, 10-12-2026: "el splash de chevimanports que
+  hicimos en el sunset-port dps del logo de konami"): sunset-port's picture (console/art/chevimanports.bmp, 288 by 192)
+  at half its size, each pixel the four under it averaged, in the window's middle on black, 20 frames fading in, 120
+  whole and 20 fading out once the logo has faded (presentation.c's part 4; draw.c's draw_load_splash and draw_splash,
+  read with sunset-port's read_bmp, which font.bmp is read with now too). START or attack cuts it short; one that cut
+  the logo short leaves it out, and the menu comes after either. It is a picture beside the executable, like font.bmp:
+  console_attach loads it, from the .app's Resources on macOS and iOS, the game's romfs on the Switch (the .nsp's
+  pieces carry it and TMNT NSP puts it in the RomFS; the .nro has it in its romfs, with or without the pack), and on
+  Android out of the APK's assets into a folder of the app's own (console_pictures, sunset-port's apk_pictures), as
+  draw.c reads with fopen. The Windows package, the Linux and macOS packages (build/bin), the APK, the iOS app and
+  Anbernic's PORTS carry it; TMNT Arcade nothing. Checked with the console's headless: the logo has faded by frame 330,
+  the splash is up from 335 to 485, and the attract mode's page is open at 490.
+- **MULTIPLAYER > CONTINUES, a room's FREE PLAY** (players' issue 29: "The online multiplayer has continues capped
+  with no way to continue once they are gone"; Sebas, 10-12-2026: "en el home del multiplayer, para que la partida
+  tenga esa feature", and "es parte del proyecto de multiplayer-lan ... nos puede beneficiar a todos los proyectos"):
+  the LAN game is Splinter Way's NORMAL, 3 continues a player. MULTIPLAYER's page has CONTINUES under NAME, 3 or FREE
+  PLAY (console_settings.lan_free_play, tmnt.ini's lan_free_play), for the rooms this device hosts. arcade-lan 0.4.0
+  (f2615e1) carries a room's FREE PLAY: lan_set_free_play, the host's, in its beacon (lan_room's free_play: JOIN lists
+  the room as "HOST 1 OF 4 FREE PLAY") and in its game's START (lan_free_play, every device's the same), a byte after
+  their own fields that a library before it does not read (the protocol still 2). lan.c gives it before HOST and
+  START and takes the game's at console_lan_begin (room_free_play reads a room's before game.h, whose free_play is the
+  game's RAM); console.c's start_open brings a turtle in at a START whatever its continues in a LAN game with it
+  (console_lan_free_play). LAN_GAME_VERSION 2: a device of 1, which would keep to 3 and go out of step, does not see
+  the rooms. Checked: arcade-lan's tests (the room's FREE PLAY in its beacon, the game's on its three devices from its
+  START, none where the host set none; the linked test as before), the 18 scenarios identical, and two headless on
+  this computer at 60 frames a second: the host's CONTINUES FREE PLAY and HOST, the guest's JOIN listing the room
+  with FREE PLAY, Leonardo and Donatello idle in area 0 with START every 200 frames: both came back after their
+  third continue, 6 credits each by frame 42000 (the cap was 4), both devices' 43997 LAN frames with the same hashes.

@@ -11,7 +11,8 @@
  *    The menus write with the game's own letters (the fixed layer's font: capitals, digits and a few signs), in its
  *    texts' white and light blue (Sebas), with an '@' of the console's own (the font's '@' is its space); "@cheviman"
  *    goes in small letters of the console's own. Kenney Mini (Kenney, CC0: font.bmp beside the executable) still
- *    loads, and nothing draws with it now. The game's own pictures (the letters, the Konami logo, the sprites) are
+ *    loads, and nothing draws with it now. The ChevimanPorts splash after the presentation is chevimanports.bmp
+ *    beside the executable too (console/art, sunset-port's). The game's own pictures (the letters, the Konami logo, the sprites) are
  *    drawn from the player's assets as the board has them (game/data.h's tile and sprite memories, the palette
  *    RAM), the way runtime/src/video.c draws them: nothing of the game's is in the console.
  */
@@ -28,6 +29,7 @@
 #undef sprite_control    /* (the work RAM's copy, ram.h: here the board's register, tmnt_board's) */
 
 #define FONT_FILE      "font.bmp"
+#define SPLASH_FILE    "chevimanports.bmp"
 #define FONT_FIRST      0x20
 #define FONT_LAST       0x7E
 #define FONT_CELL       16          /* pixels: a character's cell, 16 a row in the picture */
@@ -58,7 +60,7 @@ static struct
 	int top;                    /* the first lit row of a capital, in its cell */
 } font;
 
-/* ---- the letters ---- */
+/* ---- the pictures beside the executable: font.bmp, chevimanports.bmp ---- */
 
 static uint32_t read_le(const uint8_t *bytes, int count)
 {
@@ -69,57 +71,74 @@ static uint32_t read_le(const uint8_t *bytes, int count)
 	return value;
 }
 
-bool draw_load_font(const char *folder)
+/* folder's 'name', an uncompressed 24 or 32-bit BMP no larger than most_width x most_height, as 0x00RRGGBB, its top
+   row first (sunset-port's console/draw.c); NULL when it is not there or is something else */
+static uint32_t *read_bmp(const char *folder, const char *name, int most_width, int most_height, int *width,
+	int *height)
 {
 	char path[1100];
 	uint8_t header[54];
-	uint8_t *pixels;
-	FILE *input;
-	int width, height, bits, stride;
+	uint8_t *row = NULL;
+	uint32_t *pixels = NULL;
 	uint32_t offset;
-	bool bottom_up;
+	int bytes, stride;
+	bool bottom_up, whole = false;
+	FILE *input;
 
-	snprintf(path, sizeof(path), "%s" FONT_FILE, folder ? folder : "");
+	snprintf(path, sizeof(path), "%s%s", folder ? folder : "", name);
 	if ((input = fopen(path, "rb")) == NULL)
-		return false;
+		return NULL;
 	if (fread(header, 1, sizeof(header), input) != sizeof(header) || header[0] != 'B' || header[1] != 'M')
-	{
-		fclose(input);
-		return false;
-	}
+		goto done;
 	offset = read_le(&header[10], 4);
-	width = (int)read_le(&header[18], 4);
-	height = (int)(int32_t)read_le(&header[22], 4);
-	bits = (int)read_le(&header[28], 2);
-	bottom_up = height > 0;
-	height = abs(height);
-	if ((bits != 24 && bits != 32) || width > FONT_ROW * FONT_CELL || height > (int)(sizeof(font.lit) / sizeof(font.lit[0])))
+	*width = (int)read_le(&header[18], 4);
+	*height = (int)(int32_t)read_le(&header[22], 4);
+	bytes = (int)read_le(&header[28], 2) / 8;
+	bottom_up = *height > 0;
+	*height = abs(*height);
+	if ((bytes != 3 && bytes != 4) || read_le(&header[30], 4) != 0u || *width <= 0 || *width > most_width
+		|| *height <= 0 || *height > most_height || fseek(input, (long)offset, SEEK_SET) != 0)
+		goto done;
+	stride = (*width * bytes + 3) & ~3;
+	row = malloc((size_t)stride);
+	pixels = malloc((size_t)*width * (size_t)*height * sizeof(*pixels));
+	if (!row || !pixels)
+		goto done;
+	for (int line = 0; line < *height; line++)
 	{
-		fclose(input);
-		return false;
+		const int y = bottom_up ? *height - 1 - line : line;
+
+		if (fread(row, 1, (size_t)stride, input) != (size_t)stride)
+			goto done;
+		for (int x = 0; x < *width; x++)
+			pixels[y * *width + x] = read_le(&row[x * bytes], 3);
 	}
-	stride = (width * (bits / 8) + 3) & ~3;
-	pixels = malloc((size_t)stride * (size_t)height);
-	if (!pixels || fseek(input, (long)offset, SEEK_SET) != 0 || fread(pixels, 1, (size_t)stride * (size_t)height, input)
-		!= (size_t)stride * (size_t)height)
+	whole = true;
+done:
+	fclose(input);
+	free(row);
+	if (!whole)
 	{
 		free(pixels);
-		fclose(input);
-		return false;
+		return NULL;
 	}
-	fclose(input);
+	return pixels;
+}
+
+/* ---- the letters ---- */
+
+bool draw_load_font(const char *folder)
+{
+	int width, height;
+	uint32_t *pixels = read_bmp(folder, FONT_FILE, FONT_ROW * FONT_CELL, (int)(sizeof(font.lit) / sizeof(font.lit[0])),
+		&width, &height);
+
+	if (!pixels)
+		return false;
 	memset(&font, 0, sizeof(font));
 	for (int y = 0; y < height; y++)
-	{
-		const uint8_t *row = &pixels[(size_t)(bottom_up ? height - 1 - y : y) * (size_t)stride];
-
 		for (int x = 0; x < width; x++)
-		{
-			const uint8_t *pixel = &row[x * (bits / 8)];
-
-			font.lit[y][x] = (pixel[0] | pixel[1] | pixel[2]) != 0;
-		}
-	}
+			font.lit[y][x] = pixels[y * width + x] != 0u;
 	free(pixels);
 	/* each character as wide as its last lit column; the capitals' first lit row */
 	font.top = FONT_CELL;
@@ -238,6 +257,48 @@ void draw_fill(console_picture *frame, int x, int y, int width, int height, uint
 	for (int row = y < 0 ? 0 : y; row < y + height && row < HEIGHT; row++)
 		for (int column = first; column < x + width && column < PICTURE_END(frame); column++)
 			PIXEL(frame, column, row) = colour;
+}
+
+/* ---- the ChevimanPorts splash ---- */
+
+static struct
+{
+	uint32_t *pixels;
+	int width, height;
+} splash;
+
+bool draw_load_splash(const char *folder)
+{
+	free(splash.pixels);
+	splash.pixels = read_bmp(folder, SPLASH_FILE, WIDTH, HEIGHT, &splash.width, &splash.height);
+	return splash.pixels != NULL;
+}
+
+/* The splash at half its size, as sunset-port's (whole, it took the screen): each of its pixels the four under it
+   averaged, in the window's middle on black */
+void draw_splash(console_picture *frame, int brightness)
+{
+	const int width = splash.width / 2, height = splash.height / 2;
+	const int left = draw_centred_x(frame, width), top = (HEIGHT - height) / 2;
+
+	draw_fill(frame, PICTURE_FIRST(frame), 0, PICTURE_END(frame) - PICTURE_FIRST(frame), HEIGHT, 0x000000u);
+	if (!splash.pixels)
+		return;
+	for (int y = 0; y < height; y++)
+		for (int x = 0; x < width; x++)
+		{
+			const uint32_t *from = &splash.pixels[2 * y * splash.width + 2 * x];
+			const uint32_t four[4] = { from[0], from[1], from[splash.width], from[splash.width + 1] };
+			uint32_t red = 0, green = 0, blue = 0;
+
+			for (int pixel = 0; pixel < 4; pixel++)
+			{
+				red += (four[pixel] >> 16) & 0xFFu;
+				green += (four[pixel] >> 8) & 0xFFu;
+				blue += four[pixel] & 0xFFu;
+			}
+			put(frame, left + x, top + y, darkened((red / 4u) << 16 | (green / 4u) << 8 | blue / 4u, brightness));
+		}
 }
 
 /* ---- the board's colours and graphics ---- */

@@ -1,7 +1,8 @@
 /**
  *    Name:        presentation.c
  *    Description: the console's Konami presentation, before the title at power-on: the ribbon and KONAMI large on
- *                 black, unseen until the four turtles run across and light them up, then a sound of the game's
+ *                 black, unseen until the four turtles run across and light them up, then a sound of the game's;
+ *                 after it the ChevimanPorts splash
  *    Version:     0.1.0
  *    Created:     04-11-2026
  *    Modified:    04-11-2026
@@ -17,6 +18,9 @@
  *    area 0's palettes (the turtles' own in the sprites' first four banks, as an area's play has them); the
  *    console draws them again over the logo, which is black until they pass (Sebas: it showed grey before). The
  *    sound is the coin's (PCM effect 86), which Sebas chose for it over speech A2 (that one went to the menus).
+ *    The splash is sunset-port's (chevimanports.bmp, draw.c), faded in and out after the logo has faded (Sebas,
+ *    10-12-2026: "el splash de chevimanports que hicimos en el sunset-port dps del logo de konami"); a key or button
+ *    cuts it short, and one that cut the logo short leaves it out.
  */
 #include "console_internal.h"
 
@@ -34,12 +38,13 @@
 #define TURTLE_SPEED        3          /* pixels a frame */
 #define TURTLE_GROUND       0x58       /* their screen_y: their feet under the logo's middle */
 #define TURTLE_LIGHT        16         /* the logo is lit up to this far past the leading turtle's place */
-#define SCREEN_LEFT         96         /* the sprites' x of the screen's first column */
 #define WALK_ROUTINE        1u
 #define WALK_STATE          0u
 #define VOICE               0x86u      /* the coin's sound (PCM effect 86) */
 #define AREA_PALETTES       0x10Fu     /* a palette request: the area's set (area 0's at power-on), its four banks */
 #define FADE_FRAMES         16
+#define SPLASH_FADE         20         /* the splash's frames fading in, and out */
+#define SPLASH_HOLD         120        /* ... and whole between */
 
 /* The scene's frames (the game's 60 a second) */
 #define AT_TURTLES          30
@@ -50,7 +55,7 @@
 static struct
 {
 	int frame;
-	int part;                  /* 0 setting up, 1 running, 2 lit, 3 fading out */
+	int part;                  /* 0 setting up, 1 running, 2 lit, 3 fading out, 4 the splash, 5 over */
 	int part_frame;
 	int lit_to;                /* the logo is lit left of here */
 	int brightness;            /* 0-256 */
@@ -110,7 +115,7 @@ bool presentation_frame(uint32_t pressed)
 {
 	uint32_t ignored = 0;
 
-	if (show.part == 4)
+	if (show.part == 5)
 		return false;
 	show.frame++;
 	show.part_frame++;
@@ -166,12 +171,22 @@ bool presentation_frame(uint32_t pressed)
 			show.brightness = show.part_frame >= FADE_FRAMES ? 0 : 256 - show.part_frame * 256 / FADE_FRAMES;
 			if (show.part_frame >= FADE_FRAMES)
 			{
-				show.part = 4;
 				clear_objects();
 				hide_all_sprites();
-				return false;
+				show.part = show.skipped ? 5 : 4;
+				show.part_frame = 0;
+				return !show.skipped;
 			}
 			break;
+		case 4:
+			if (pressed & (ACTION_BIT(ACTION_START) | ACTION_BIT(ACTION_ACCEPT)))
+				show.skipped = true;
+			if (show.skipped || show.part_frame >= 2 * SPLASH_FADE + SPLASH_HOLD)
+			{
+				show.part = 5;
+				return false;
+			}
+			return true;
 	}
 	if (show.frame >= AT_END_MOST && show.part < 3)
 	{
@@ -194,6 +209,17 @@ bool presentation_skipped(void)
 
 void presentation_overlay(console_picture *frame)
 {
+	if (show.part == 4)
+	{
+		int brightness = 256;
+
+		if (show.part_frame < SPLASH_FADE)
+			brightness = 256 * show.part_frame / SPLASH_FADE;
+		else if (show.part_frame > SPLASH_FADE + SPLASH_HOLD)
+			brightness = 256 * (2 * SPLASH_FADE + SPLASH_HOLD - show.part_frame) / SPLASH_FADE;
+		draw_splash(frame, brightness);
+		return;
+	}
 	draw_fill(frame, PICTURE_FIRST(frame), 0, PICTURE_END(frame) - PICTURE_FIRST(frame), SCREEN_HEIGHT, 0x000000u);
 	if (show.part == 0)
 		return;

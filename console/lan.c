@@ -4,7 +4,7 @@
  *                 lockstep, every device the same frames from the same start
  *    Version:     0.1.0
  *    Created:     06-11-2026
- *    Modified:    06-11-2026
+ *    Modified:    10-12-2026
  *    Author:      Sebastian Toyos
  *
  *    license:BSD-3-Clause
@@ -17,11 +17,21 @@
  *    that order, on the turtle he picks. The state's hash after each frame goes to the host, which compares them. The
  *    game over (the attract mode again), the host gone or a device out of step, and the LAN page again. Without the
  *    library (TMNT_LAN not built) the page says NO NETWORK.
+ *
+ *    The room's FREE PLAY (MULTIPLAYER > CONTINUES, players' issue 29): the host's choice, which the library carries in
+ *    its room's beacon (JOIN shows it) and its game's START; every device of the game then brings a turtle in at a
+ *    START whatever its continues (console.c's start_open), Splinter Way's 3 otherwise.
  */
 #include "console_internal.h"
 
 #ifdef TMNT_LAN
 #include "arcade_lan.h"    /* (before game.h: ram.h's names are macros, its 'version' one) */
+
+/* A room's FREE PLAY (read here: ram.h's free_play is the game's own) */
+static bool room_free_play(const lan_room *room)
+{
+	return room->free_play;
+}
 #endif
 #include "game.h"
 #include "tmnt/machine.h"
@@ -31,7 +41,8 @@
 
 #ifdef TMNT_LAN
 
-#define LAN_GAME_VERSION    1          /* the game's datagrams and play: another version's devices are not heard */
+#define LAN_GAME_VERSION    2          /* the game's datagrams and play: another version's devices are not heard (2:
+                                          the room's FREE PLAY, which a device of 1 would not keep to) */
 #define LAN_BEACON_PORT     27740
 #define LAN_DELAY           3          /* frames: a player's controls play 3 frames after they are given */
 #define LAN_BYTES           2          /* a player's input: his stick and buttons (TMNT_* bits), and START */
@@ -45,6 +56,7 @@ static struct
 	bool playing;              /* its game, from the reset */
 	bool game_begun;           /* the game itself (past the turtle choice) */
 	bool frame_given;          /* a frame's inputs on the board: its state's hash after it */
+	bool game_free_play;       /* the game's FREE PLAY, as its START gave it (the host's) */
 	uint32_t frame;
 	uint8_t settings[LAN_SETTINGS_MOST];
 	size_t settings_size;
@@ -80,7 +92,10 @@ static void take_problem(void)
 bool console_lan_host(void)
 {
 	lan.problem = NULL;
-	return device_of() && lan_host(lan.device);
+	if (!device_of())
+		return false;
+	lan_set_free_play(lan.device, console_settings.lan_free_play);    /* (in its beacon: JOIN shows it) */
+	return lan_host(lan.device);
 }
 
 void console_lan_search(void)
@@ -134,7 +149,8 @@ int console_lan_room_count(void)
 	return lan.device ? lan_rooms(lan.device, rooms) : 0;
 }
 
-/* A room found, as JOIN lists it: its host's name, its players, PLAYING when its game goes on */
+/* A room found, as JOIN lists it: its host's name, its players, PLAYING when its game goes on, else FREE PLAY when
+   its host chose it */
 void console_lan_room_text(int index, char *text, size_t size)
 {
 	lan_room rooms[LAN_ROOMS];
@@ -146,7 +162,7 @@ void console_lan_room_text(int index, char *text, size_t size)
 		return;
 	}
 	snprintf(text, size, "%-10s %d OF %d%s", rooms[index].name, rooms[index].players, LAN_PLAYERS,
-		rooms[index].playing ? " PLAYING" : "");
+		rooms[index].playing ? " PLAYING" : (room_free_play(&rooms[index]) ? " FREE PLAY" : ""));
 }
 
 bool console_lan_join(int index)
@@ -199,7 +215,10 @@ void console_lan_start(void)
 	settings[4] = (uint8_t)console_settings.wide;
 	settings[5] = 0;    /* (the mode: Splinter Way's NORMAL) */
 	if (console_lan_can_start())
+	{
+		lan_set_free_play(lan.device, console_settings.lan_free_play);    /* (its START gives it to every device) */
 		lan_start(lan.device, settings, sizeof(settings));
+	}
 }
 
 const char *console_lan_problem(void)
@@ -242,6 +261,7 @@ void console_lan_begin(void)
 	lan.playing = true;
 	lan.game_begun = false;
 	lan.frame_given = false;
+	lan.game_free_play = lan_free_play(lan.device);
 	memcpy(lan.own_dsw, console_settings.dsw, sizeof(lan.own_dsw));
 	lan.own_region = console_settings.region;
 	lan.own_wide = console_settings.wide;
@@ -263,12 +283,12 @@ static void end_game(const char *problem)
 		lan_leave(lan.device);
 	lan.playing = false;
 	lan.frame_given = false;
+	lan.game_free_play = false;
 	memcpy(console_settings.dsw, lan.own_dsw, sizeof(lan.own_dsw));
 	console_settings.region = lan.own_region;
 	console_settings.wide = lan.own_wide;
-	tmnt_board.dsw[0] = console_settings.dsw[0];
-	tmnt_board.dsw[1] = console_settings.dsw[1];
-	tmnt_board.dsw[2] = console_settings.dsw[2];
+	console_apply_dip_switches();    /* (onto the board and into the game's copies, which the boot took from the
+	                                    host's: DEMO SOUND, the lives, the difficulty, the coins) */
 	if (problem)
 		lan.problem = problem;
 	console_back_to_lan_page();
@@ -340,6 +360,11 @@ const char *console_lan_waiting(void)
 	return lan.playing && lan.waiting[0] ? lan.waiting : NULL;
 }
 
+bool console_lan_free_play(void)
+{
+	return lan.playing && lan.game_free_play;
+}
+
 #else
 
 /* (no LAN in this build: the page says so) */
@@ -369,5 +394,6 @@ void console_lan_quit(void) { }
 bool console_lan_frame(uint8_t pressed, bool start) { (void)pressed; (void)start; return true; }
 uint32_t console_lan_frame_number(void) { return 0; }
 const char *console_lan_waiting(void) { return NULL; }
+bool console_lan_free_play(void) { return false; }
 
 #endif

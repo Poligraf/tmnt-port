@@ -40,7 +40,8 @@ enum
 	PAGE_VIDEO,            /* OPTIONS > VIDEO: the window's size, full screen, the pixels, WIDE */
 	PAGE_SOUND_TEST,       /* OPTIONS > SOUND TEST: the songs by name, the effects, the voices */
 	PAGE_CONTROLS,         /* OPTIONS > CONTROLS: each player's keys and game controller buttons */
-	PAGE_LAN,              /* the menu's LAN (guideline 20, lan.c): HOST, JOIN, NAME, BACK, over the same picture */
+	PAGE_LAN,              /* the menu's LAN (guideline 20, lan.c): HOST, JOIN, NAME, CONTINUES, BACK, over the same
+	                          picture */
 	PAGE_LAN_NAME,         /* LAN > NAME: the name written letter by letter */
 	PAGE_LAN_ROOMS,        /* LAN > JOIN: the rooms found */
 	PAGE_LAN_ROOM,         /* the room hosted or joined: its devices, the host's START */
@@ -119,6 +120,10 @@ void console_join(int slot);
 void console_apply_dip_switches(void);
 void console_set_mode_lives(int mode);
 
+/* The slips of the arcade game's own data put right in the data loaded, once, before the program runs
+   (corrections.c) */
+void console_correct_data(void);
+
 /* The presentation (presentation.c): its frame in the attract mode, with the actions pressed: true while it
    lasts; its picture over the frame */
 bool presentation_frame(uint32_t pressed);
@@ -176,6 +181,7 @@ void console_lan_problem_seen(void);
 void console_lan_update(void);
 void console_lan_game_over(void);
 const char *console_lan_waiting(void);    /* (a LAN game held: the device it waits for) */
+bool console_lan_free_play(void);    /* (a LAN game's FREE PLAY, its host's: no end to its players' continues) */
 
 /* The console as at power-on (console.c and each file's own state: menu.c, wide.c, wide_turtles.c, modes.c, draw.c),
    for a LAN game's start on every device alike; with 'lan_game' Splinter Way's turtle choice open (menu.c) */
@@ -202,6 +208,8 @@ int draw_centred_x(const console_picture *frame, int width);
 
 /* Kenney Mini (font.bmp): loaded from 'folder'; its line's height */
 bool draw_load_font(const char *folder);
+bool draw_load_splash(const char *folder);    /* chevimanports.bmp */
+void draw_splash(console_picture *frame, int brightness);    /* 0-256, in the window's middle on black */
 #define FONT_HEIGHT 10         /* a capital's: the lit rows of the font's cells */
 
 /* A line of text at x, y (its top), 'scale' times, in 0x00RRGGBB with a shadow under it; its width */

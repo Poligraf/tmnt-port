@@ -2,9 +2,9 @@
  *    Name:        video.c
  *    Description: TMNT's video: the K052109's three tile layers, the K051960's sprites and the palette, drawn
  *                 from the board's memories as the board shows them
- *    Version:     0.1.0
+ *    Version:     0.2.0
  *    Created:     29-10-2026
- *    Modified:    29-10-2026
+ *    Modified:    20-11-2026
  *    Author:      Sebastian Toyos
  *
  *    license:BSD-3-Clause
@@ -22,15 +22,18 @@
  *    screen is flipped. A sprite is 1 to 8 x 8 cells of 16 x 16 pixels; its pen 15 shades what is under it
  *    when it casts a shadow. The pens become colours through the palette RAM (xBGR 555), and a shaded pen
  *    takes 0.75 of its colour.
+ *
+ *    It is drawn a tile's row at a time, and a sprite cell's: a row's 8 pixels are four bytes of the ROM, a bit
+ *    plane each, which k_spread turns into 8 pens in one number (row_pens). A layer with one scroll, as nearly all
+ *    the game's are, is drawn a tile at a time (draw_tiles: a tile's rows are together in the ROM, and it is looked
+ *    up once), an empty one left out at once; the others a line at a time, the rows of the tiles it crosses
+ *    (draw_layer). The palette's colours are worked out again only where the palette RAM changed (update_colours).
  */
 #include "tmnt/video.h"
 
 #include "game/data.h"
 #include "tmnt/machine.h"
 
-#ifdef __ARM_NEON
-#include <arm_neon.h>
-#endif
 #include <string.h>
 
 #define BITMAP_LEFT     TMNT_VIDEO_MAX_LEFT    /* the screen's first column in the bitmap: room for WIDE's left side */
@@ -71,14 +74,27 @@ typedef struct
 static const int k_colour_base[3] = { 0, 32, 40 };     /* tmnt.cpp's layer_colorbase */
 static const int k_sprite_colour_base = 16;
 
+/* A bit plane's byte of a row (its leftmost pixel in bit 7) with its bits a nibble apart, the leftmost pixel's the
+   lowest: the four planes' put together are the row's 8 pens, pixel n's in bits 4n to 4n + 3 (row_pens) */
+#define SPREAD(byte)    ((uint32_t)(((byte) >> 7 & 1) | ((byte) >> 6 & 1) << 4 | ((byte) >> 5 & 1) << 8 \
+	| ((byte) >> 4 & 1) << 12 | ((byte) >> 3 & 1) << 16 | ((byte) >> 2 & 1) << 20 | ((byte) >> 1 & 1) << 24 \
+	| ((byte) & 1) << 28))
+#define SPREAD_4(byte)  SPREAD(byte), SPREAD((byte) + 1), SPREAD((byte) + 2), SPREAD((byte) + 3)
+#define SPREAD_16(byte) SPREAD_4(byte), SPREAD_4((byte) + 4), SPREAD_4((byte) + 8), SPREAD_4((byte) + 12)
+#define SPREAD_64(byte) SPREAD_16(byte), SPREAD_16((byte) + 16), SPREAD_16((byte) + 32), SPREAD_16((byte) + 48)
+
+static const uint32_t k_spread[256] = { SPREAD_64(0), SPREAD_64(64), SPREAD_64(128), SPREAD_64(192) };
+
 static layer g_layers[3];
 static uint8_t g_sprite_buffer[TMNT_SPRITE_RAM_SIZE];  /* the K051960's DMA copy */
 static uint16_t g_bitmap[BITMAP_HEIGHT * BITMAP_WIDTH];
+static uint32_t g_colours[2 * PENS + 1];               /* the pens' colours, the shaded ones' after them, and black */
+static uint8_t g_palette_seen[TMNT_PALETTE_SIZE];      /* the palette RAM g_colours was made from */
 static int g_left, g_right, g_left_next, g_right_next;    /* WIDE: the columns drawn more at each side */
 static int g_first[3] = { -0x10000, -0x10000, -0x10000 }, g_last[3] = { 0x10000, 0x10000, 0x10000 };
 static int g_first_next[3] = { -0x10000, -0x10000, -0x10000 }, g_last_next[3] = { 0x10000, 0x10000, 0x10000 };
                                         /* WIDE: the maps' ends on the screen (the fixed layer's never set) */
-#define BLACK_PEN       0xFFFFu         /* (WIDE: past a map's end on layer B) */
+#define BLACK_PEN       (2 * PENS)      /* (WIDE: past a map's end on layer B; black, after the shaded pens) */
 static uint32_t g_wide[TMNT_VIDEO_MAX_WIDTH * TMNT_VIDEO_HEIGHT];
 static int g_wide_width = TMNT_VIDEO_WIDTH;
 static int g_wide_left;    /* (g_left when g_wide was drawn) */
@@ -183,323 +199,326 @@ static int wrap(int value, int size)
 	return value < 0 ? value + size : value;
 }
 
-/* The tile row a map pixel (0-511, 0-255) is in, all that its pen depends on but its column: the tile's colour and
-   code, and the row's four bytes (k052109.cpp's get_tile_info, tmnt.cpp's callback). The 8 pixels of a tile's row
-   share it, so draw_layer reads it once for them (the same pens, a third of the time on a Cortex-A7) */
-typedef struct
-{
-	uint32_t pens;    /* the row's 8 pens, four bits each: the pen at column c is (pens >> 4 * (7 - c)) & 15 */
-	int colour, tile;
-} tile_row;
-
-/* The four bit planes' bytes of an 8 pixel row as 8 pens in a word: each plane's bits spread to every fourth bit,
-   the planes side by side (the first plane's the pens' bit 0) */
-static uint32_t spread_bits(uint32_t byte)
-{
-	byte = (byte | (byte << 12)) & 0x000F000Fu;
-	byte = (byte | (byte << 6)) & 0x03030303u;
-	return (byte | (byte << 3)) & 0x11111111u;
-}
-
+/* The 8 pens of a row of a tile, or of half a sprite cell's row (four bytes of the ROM, a bit plane each), its
+   leftmost pixel's in the lowest nibble */
 static uint32_t row_pens(const uint8_t *data)
 {
-	return spread_bits(data[0]) | spread_bits(data[1]) << 1 | spread_bits(data[2]) << 2 | spread_bits(data[3]) << 3;
+	return k_spread[data[0]] | k_spread[data[1]] << 1 | k_spread[data[2]] << 2 | k_spread[data[3]] << 3;
 }
 
-/* Whether a whole tile row is drawn with NEON (on an ARM that has it; off: the same pixels by scalar code) */
-static bool g_neon = true;
-
-void tmnt_video_set_neon(bool on)
+/* A row's pens the other way round (a flip in x) */
+static uint32_t pens_reversed(uint32_t pens)
 {
-	g_neon = on;
+	pens = (pens & 0x0F0F0F0Fu) << 4 | (pens >> 4 & 0x0F0F0F0Fu);
+	return pens << 24 | (pens & 0xFF00u) << 8 | (pens >> 8 & 0xFF00u) | pens >> 24;
 }
 
-#ifdef __ARM_NEON
-/* A tile row's 8 pens (row_pens' word) as 8 16-bit values, column 0 first: the word's bytes turned round, each split
-   into its two nibbles, the nibbles widened */
-static inline uint16x8_t neon_pens(uint32_t pens)
+/* A whole row's 8 pens onto a line, in the colour whose first pen is 'base' */
+static void put_row(uint16_t *line, uint32_t pens, int base)
 {
-	const uint8x8_t bytes = vrev32_u8(vreinterpret_u8_u32(vdup_n_u32(pens)));
-	const uint8x8_t high = vshr_n_u8(bytes, 4), low = vand_u8(bytes, vdup_n_u8(15));
-
-	return vmovl_u8(vzip_u8(high, low).val[0]);
+	line[0] = (uint16_t)(base + (pens & 15));
+	line[1] = (uint16_t)(base + (pens >> 4 & 15));
+	line[2] = (uint16_t)(base + (pens >> 8 & 15));
+	line[3] = (uint16_t)(base + (pens >> 12 & 15));
+	line[4] = (uint16_t)(base + (pens >> 16 & 15));
+	line[5] = (uint16_t)(base + (pens >> 20 & 15));
+	line[6] = (uint16_t)(base + (pens >> 24 & 15));
+	line[7] = (uint16_t)(base + (pens >> 28));
 }
-#endif
 
-static void tile_row_at(int map, int x, int y, tile_row *into)
+/* A cell of a layer's map: its tile in the ROM and how it shows (k052109.cpp's get_tile_info, tmnt.cpp's callback) */
+typedef struct
+{
+	int index;              /* the cell: its row * 64 + its column; -1 none yet */
+	const uint8_t *data;    /* the tile's 8 rows in the ROM */
+	int code, colour;
+	bool flip_y;            /* its rows upside down */
+	bool empty;             /* all its pixels pen 0 */
+} tile;
+
+static void take_tile(int map, int index, tile *into)
 {
 	const uint8_t *ram = tmnt_board.tile_ram;
-	const int index = (y >> 3) * 64 + (x >> 3);
 	int attribute = ram[COLOUR_RAM + map * 0x800 + index];
 	int code = ram[CODE_RAM + map * 0x800 + index] + 256 * ram[CODE_RAM_2 + map * 0x800 + index];
 	int bank = tmnt_board.char_rom_bank[(attribute & 0x0C) >> 2];
-	int row = y & 7;
+	uint64_t rows[4];
 
 	if (!(ram[REG_ADDRESS_MAP] & 0x40))
 		attribute = (attribute & 0xF3) | ((bank & 3) << 2);
 	bank >>= 2;
-	if ((attribute & 0x02) && (ram[REG_FLIP] & 0x04))
-		row = 7 - row;
 	code |= ((attribute & 0x03) << 8) | ((attribute & 0x10) << 6) | ((attribute & 0x0C) << 9) | (bank << 13);
+	into->index = index;
+	into->code = code % TILES;
 	into->colour = k_colour_base[map] + ((attribute & 0xE0) >> 5);
-	into->tile = code % TILES;
-	into->pens = row_pens(&game_tiles[(size_t)into->tile * 32u + (size_t)row * 4u]);
+	into->flip_y = (attribute & 0x02) && (ram[REG_FLIP] & 0x04);
+	into->data = &game_tiles[(size_t)into->code * 32u];
+	memcpy(rows, into->data, sizeof(rows));
+	into->empty = !(rows[0] | rows[1] | rows[2] | rows[3]);
 }
 
-/* The pen at a column (0-7) of a tile row */
-static int tile_pen(const tile_row *row, int column)
+/* A row of a tile's as a line shows it: the pens of 'count' of its pixels, the first in the lowest nibble, after
+   the 'before' that are left of them on the screen. 'py' is the map's row; 'flipped', the screen turned round */
+static uint32_t shown_pens(const tile *cell, int py, bool flipped, int before, int count)
 {
-	return (int)((row->pens >> (4 * (7 - column))) & 15u);
+	uint32_t pens = row_pens(cell->data + (cell->flip_y ? 7 - (py & 7) : py & 7) * 4);
+
+	if (flipped)
+		pens = pens_reversed(pens);    /* (the map's columns from right to left) */
+	pens >>= 4 * before;
+	return count < 8 - before ? pens & ((1u << (4 * count)) - 1u) : pens;
 }
 
-/* What draw_layer works out once for a layer: how its scroll goes (k052109's tile_blitter takes the scroll of both
-   rows and columns; else tilemap.cpp, which treats a scroll whose rows, or columns, are all the same as one) */
-typedef struct
+/* Those pens onto a line in the colour whose first pen is 'base': all of them, or those that are not pen 0 */
+static void put_pens(uint16_t *line, uint32_t pens, int count, int base, bool opaque)
 {
-	const layer *scroll;
-	bool flipped, mixed;
-	int rows, cols;    /* (1 where all the same) */
-	int rowscroll[MAP_HEIGHT], colscroll[MAP_WIDTH / 8];
-} layer_view;
-
-/* The map's pixel (0-511, 0-255) the screen's column 'source_x' of line y shows, turned round when flipped */
-static void locate(const layer_view *view, int y, int source_x, int *map_x, int *map_y)
-{
-	const layer *scroll = view->scroll;
-	int px, py;
-
-	if (view->mixed)
-	{
-		const int band = y / (MAP_HEIGHT / scroll->rows);
-		int start_x = scroll->rowscroll[view->flipped ? scroll->rows - 1 - band : band] & ~7;
-
-		px = wrap(source_x - view->rowscroll[band], MAP_WIDTH);
-		if (!view->flipped)
-			start_x = -start_x;
-		py = wrap(y - view->colscroll[((start_x + (px & ~7)) >> 3) & 0x3F], MAP_HEIGHT);
-	}
-	else if (view->rows == 1 && view->cols == 1)
-	{
-		px = wrap(source_x - view->rowscroll[0], MAP_WIDTH);
-		py = wrap(y - view->colscroll[0], MAP_HEIGHT);
-	}
-	else if (view->cols == 1)
-	{
-		py = wrap(y - view->colscroll[0], MAP_HEIGHT);
-		px = wrap(source_x - view->rowscroll[py / (MAP_HEIGHT / view->rows)], MAP_WIDTH);
-	}
+	if (count == 8 && (opaque || ((pens | pens >> 1 | pens >> 2 | pens >> 3) & 0x11111111u) == 0x11111111u))
+		put_row(line, pens, base);    /* (a whole row, none of its pixels left out) */
+	else if (opaque)
+		for (int pixel = 0; pixel < count; pixel++, pens >>= 4)
+			line[pixel] = (uint16_t)(base + (pens & 15));
 	else
+		for (; pens; pens >>= 4, line++)
+			if (pens & 15)
+				*line = (uint16_t)(base + (pens & 15));
+}
+
+/* The screen's columns the layer 'map' shows on a line, 'from' to 'to' (none: from past to), and how far right of
+   its place the map is drawn there: all the columns drawn, WIDE's sides with them, but only the board's 320, moved,
+   on the fixed layer's band (WIDE: tmnt_video_set_fixed_band), and up to the map's ends
+   (tmnt_video_set_layer_window) */
+static int layer_columns(int map, bool banded, int *from, int *to)
+{
+	const int moved = banded ? g_band_dx : 0;
+
+	*from = CLIP_LEFT - g_left;
+	*to = CLIP_RIGHT + g_right;
+	if (banded)
 	{
-		px = wrap(source_x - view->rowscroll[0], MAP_WIDTH);
-		py = wrap(y - view->colscroll[px / (MAP_WIDTH / view->cols)], MAP_HEIGHT);
+		*from = *from > CLIP_LEFT + moved ? *from : CLIP_LEFT + moved;
+		*to = *to < CLIP_RIGHT + moved ? *to : CLIP_RIGHT + moved;
 	}
-	if (view->flipped)
+	*from = *from > g_first[map] ? *from : g_first[map];
+	*to = *to < g_last[map] ? *to : g_last[map];
+	return moved;
+}
+
+/* WIDE: black on a line of the layer drawn whole, past the map's ends */
+static void black_past(uint16_t *line, int from, int to)
+{
+	const int first = CLIP_LEFT - g_left, last = CLIP_RIGHT + g_right;
+
+	for (int x = first; x < from && x <= last; x++)
+		line[x] = BLACK_PEN;
+	for (int x = to + 1 > first ? to + 1 : first; x <= last; x++)
+		line[x] = BLACK_PEN;
+}
+
+/* A layer with one scroll, a tile at a time: the screen's lines 'top' to 'bottom', its columns 'from' to 'to', the
+   screen's (x, y) showing the map's (x - scroll_x, y - scroll_y), turned round when 'flipped' */
+static void draw_tiles(int map, bool opaque, bool flipped, int top, int bottom, int from, int to, int scroll_x,
+	int scroll_y)
+{
+	const int first_px = wrap(from - scroll_x, MAP_WIDTH);
+
+	for (int y = top, lines; y <= bottom; y += lines)
 	{
-		px = MAP_WIDTH - 1 - px;
-		py = MAP_HEIGHT - 1 - py;
+		int py = wrap(y - scroll_y, MAP_HEIGHT), px = first_px;
+
+		/* the lines that cross this row of tiles: down the tiles' rows, or up them when flipped */
+		if (flipped)
+			py = MAP_HEIGHT - 1 - py;
+		lines = flipped ? (py & 7) + 1 : 8 - (py & 7);
+		lines = lines < bottom - y + 1 ? lines : bottom - y + 1;
+		for (int x = from, count; x <= to; x += count, px = (px + count) & (MAP_WIDTH - 1))
+		{
+			const int before = px & 7;    /* (the tile's pixels left of these) */
+			uint16_t *line = &g_bitmap[y * BITMAP_WIDTH + BITMAP_LEFT + x];
+			tile cell;
+
+			count = 8 - before < to - x + 1 ? 8 - before : to - x + 1;
+			take_tile(map, (py >> 3) * 64 + ((flipped ? MAP_WIDTH - 1 - px : px) >> 3), &cell);
+			if (cell.empty && !opaque)
+				continue;
+			for (int row = 0; row < lines; row++, line += BITMAP_WIDTH)
+				put_pens(line, shown_pens(&cell, flipped ? py - row : py + row, flipped, before, count), count,
+					cell.colour * 16, opaque);
+		}
 	}
-	*map_x = px;
-	*map_y = py;
 }
 
 /* k052109's tilemap_draw: the map 'map' over the bitmap, all its pixels or only those that are not pen 0 */
 static void draw_layer(int map, bool opaque)
 {
-	layer_view view;
+	const layer *scroll = &g_layers[map];
+	const bool flipped = (tmnt_board.tile_ram[REG_FLIP] & 0x01) != 0;
+	const int band_rows = map == 0 ? g_band_rows : 0;    /* (the first lines, the fixed layer's band's) */
+	int rowscroll[MAP_HEIGHT], colscroll[MAP_WIDTH / 8];
+	tile tiles[MAP_WIDTH / 8];    /* the cell drawn last at each column of the map: the next line's too, most times */
 	bool same_rows = true, same_cols = true;
-	tile_row row_cache = { 0, 0, 0 };
-	int cached = -1;    /* (the tile row in row_cache: py * 64 + px / 8) */
-	const int first = g_first[map], last = g_last[map];
-	const int x_start = CLIP_LEFT - g_left, x_end = CLIP_RIGHT + g_right;
+	int rows, cols;
 
-	view.scroll = &g_layers[map];
-	view.flipped = (tmnt_board.tile_ram[REG_FLIP] & 0x01) != 0;
-	for (int index = 0; index < view.scroll->rows; index++)
+	for (int index = 0; index < scroll->rows; index++)
 	{
-		view.rowscroll[index] = effective_rowscroll(view.scroll, index, view.flipped);
-		same_rows = same_rows && view.rowscroll[index] == view.rowscroll[0];
+		rowscroll[index] = effective_rowscroll(scroll, index, flipped);
+		same_rows = same_rows && rowscroll[index] == rowscroll[0];
 	}
-	for (int index = 0; index < view.scroll->cols; index++)
+	for (int index = 0; index < scroll->cols; index++)
 	{
-		view.colscroll[index] = effective_colscroll(view.scroll, index, view.flipped);
-		same_cols = same_cols && view.colscroll[index] == view.colscroll[0];
+		colscroll[index] = effective_colscroll(scroll, index, flipped);
+		same_cols = same_cols && colscroll[index] == colscroll[0];
 	}
-	view.mixed = view.scroll->rows > 1 && view.scroll->cols > 1;
-	view.rows = same_rows ? 1 : view.scroll->rows;
-	view.cols = same_cols ? 1 : view.scroll->cols;
+	/* (k052109's tile_blitter takes the scroll of both rows and columns; else tilemap.cpp, which treats a
+	   scroll whose rows, or columns, are all the same as one) */
+	const bool mixed = scroll->rows > 1 && scroll->cols > 1;
+	rows = same_rows ? 1 : scroll->rows;
+	cols = same_cols ? 1 : scroll->cols;
 
-	/* A line's pixels go a tile row's width at a time (8 pixels, in the map's order: forward, or back when flipped)
-	   when no pixel is left out: no band of WIDE's, and the layer's window covers the columns drawn. Each tile
-	   row's tile is read once, as are the line's scroll (the same for all of it but its columns' scroll, which
-	   changes by tiles, which 'locate' works out at each) */
-	if (!(map == 0 && g_band_rows > 0) && first <= x_start && last >= x_end)
+	if (!mixed && rows == 1 && cols == 1 && !tmnt_video_tiles_shown)
 	{
-		const int step = view.flipped ? -1 : 1;
-
-		for (int y = CLIP_TOP; y <= CLIP_BOTTOM; y++)
+		/* one scroll: a tile at a time, the band's lines and then the rest (what was shown is marked a line at a
+		   time, below: tmnt_video_tile_palettes keeps each code's last pixel's, in the order of the lines) */
+		for (int part = 0; part < 2; part++)
 		{
-			uint16_t *line = &g_bitmap[y * BITMAP_WIDTH + BITMAP_LEFT];
+			const int top = part == 0 ? CLIP_TOP : CLIP_TOP + band_rows;
+			const int bottom = part == 0 ? CLIP_TOP + band_rows - 1 : CLIP_BOTTOM;
+			int from, to;
+			const int moved = layer_columns(map, part == 0, &from, &to);
 
-			for (int x = x_start; x <= x_end;)
-			{
-				int px, py, column, count;
-
-				locate(&view, y, x, &px, &py);
-				column = px & 7;
-				count = view.flipped ? column + 1 : 8 - column;
-				if (count > x_end - x + 1)
-					count = x_end - x + 1;
-				if (py * 64 + (px >> 3) != cached)
-				{
-					cached = py * 64 + (px >> 3);
-					tile_row_at(map, px, py, &row_cache);
-				}
-				if (!tmnt_video_tiles_shown)
-				{
-					/* (the game's own: no table of the tiles shown to fill. A row of pen 0 leaves a layer without its pen
-					   0 as it is; the pens otherwise go to the bitmap without a branch each) */
-					uint16_t *pixel = &line[x];
-					const uint16_t base = (uint16_t)(row_cache.colour * 16);
-					int shift = 4 * (7 - column);
-
-#ifdef __ARM_NEON
-					if (g_neon && count == 8 && (opaque || row_cache.pens))
-					{
-						/* (a whole tile row: its 8 pixels at once, the pens turned round where flipped) */
-						uint16x8_t pens = neon_pens(row_cache.pens);
-						const uint16x8_t coloured = vaddq_u16(pens, vdupq_n_u16(base));
-
-						if (view.flipped)
-						{
-							pens = vrev64q_u16(pens);
-							pens = vcombine_u16(vget_high_u16(pens), vget_low_u16(pens));
-							vst1q_u16(pixel, opaque ? vaddq_u16(pens, vdupq_n_u16(base))
-								: vbslq_u16(vceqq_u16(pens, vdupq_n_u16(0)), vld1q_u16(pixel), vaddq_u16(pens, vdupq_n_u16(base))));
-						}
-						else
-							vst1q_u16(pixel, opaque ? coloured
-								: vbslq_u16(vceqq_u16(pens, vdupq_n_u16(0)), vld1q_u16(pixel), coloured));
-						x += count;
-						continue;
-					}
-#endif
-					if (opaque)
-						for (int index = 0; index < count; index++, shift -= 4 * step)
-							pixel[index] = (uint16_t)(base + ((row_cache.pens >> shift) & 15u));
-					else if (row_cache.pens)
-						for (int index = 0; index < count; index++, shift -= 4 * step)
-						{
-							const uint32_t pen = (row_cache.pens >> shift) & 15u;
-							const uint16_t kept = pixel[index];
-
-							pixel[index] = pen ? (uint16_t)(base + pen) : kept;
-						}
-					x += count;
-					continue;
-				}
-				for (int index = 0; index < count; index++, column += step)
-				{
-					const int pen = tile_pen(&row_cache, column);
-
-					if (opaque || pen)
-						line[x + index] = (uint16_t)(row_cache.colour * 16 + pen);
-					if (pen)
-					{
-						tmnt_video_tiles_shown[row_cache.tile] |= (uint8_t)(1 << map);
-						if (tmnt_video_tile_palettes)
-							tmnt_video_tile_palettes[row_cache.tile] = (uint8_t)row_cache.colour;
-					}
-				}
-				x += count;
-			}
+			for (int y = top; opaque && y <= bottom; y++)
+				black_past(&g_bitmap[y * BITMAP_WIDTH + BITMAP_LEFT], from, to);
+			if (from <= to)
+				draw_tiles(map, opaque, flipped, top, bottom, from, to, moved + rowscroll[0], colscroll[0]);
 		}
 		return;
 	}
-
+	for (int column = 0; column < MAP_WIDTH / 8; column++)
+		tiles[column].index = -1;
 	for (int y = CLIP_TOP; y <= CLIP_BOTTOM; y++)
 	{
 		uint16_t *line = &g_bitmap[y * BITMAP_WIDTH + BITMAP_LEFT];
-		const bool banded = map == 0 && y < CLIP_TOP + g_band_rows;    /* (WIDE: tmnt_video_set_fixed_band) */
+		int from, to;    /* the screen's columns the map shows on this line */
+		const int moved = layer_columns(map, y < CLIP_TOP + band_rows, &from, &to);
+		int row_scroll, start_x = 0, line_py = 0, px;
+		bool by_column = false;    /* the map's row is each column's own (its scroll) */
 
-		for (int x = x_start; x <= x_end; x++)
+		if (opaque)
+			black_past(line, from, to);
+		if (from > to)
+			continue;
+		if (mixed)
 		{
-			int px, py, pen;
-			const int source_x = banded ? x - g_band_dx : x;    /* (the map's column drawn at x) */
+			const int band = y / (MAP_HEIGHT / scroll->rows);
 
-			if (banded && (source_x < CLIP_LEFT || source_x > CLIP_RIGHT))
-				continue;    /* (the band: the board's 320 columns alone, moved) */
-			locate(&view, y, source_x, &px, &py);
-			if (x < first || x > last)
+			start_x = scroll->rowscroll[flipped ? scroll->rows - 1 - band : band] & ~7;
+			if (!flipped)
+				start_x = -start_x;
+			row_scroll = rowscroll[band];
+			by_column = true;
+		}
+		else if (rows == 1 && cols == 1)
+		{
+			row_scroll = rowscroll[0];
+			line_py = wrap(y - colscroll[0], MAP_HEIGHT);
+		}
+		else if (cols == 1)
+		{
+			line_py = wrap(y - colscroll[0], MAP_HEIGHT);
+			row_scroll = rowscroll[line_py / (MAP_HEIGHT / rows)];
+		}
+		else
+		{
+			row_scroll = rowscroll[0];
+			by_column = true;
+		}
+		/* the line, the part of a tile's row at a time: 'count' pixels from the map's column px on */
+		px = wrap(from - moved - row_scroll, MAP_WIDTH);
+		for (int x = from, count; x <= to; x += count, px = (px + count) & (MAP_WIDTH - 1))
+		{
+			const int before = px & 7;    /* (the row's pixels left of these) */
+			int py = line_py, column = px >> 3;
+			uint32_t pens;
+			tile *cell;
+
+			count = 8 - before < to - x + 1 ? 8 - before : to - x + 1;
+			if (by_column)
+				py = wrap(y - colscroll[mixed ? ((start_x + (px & ~7)) >> 3) & 0x3F : px / (MAP_WIDTH / cols)], MAP_HEIGHT);
+			if (flipped)
 			{
-				if (opaque)
-					line[x] = BLACK_PEN;
+				column = (MAP_WIDTH - 1 - px) >> 3;
+				py = MAP_HEIGHT - 1 - py;
+			}
+			cell = &tiles[column];
+			if (cell->index != (py >> 3) * 64 + column)
+				take_tile(map, (py >> 3) * 64 + column, cell);
+			if (cell->empty && !opaque)
 				continue;
-			}
-			if (py * 64 + (px >> 3) != cached)
+			pens = shown_pens(cell, py, flipped, before, count);
+			put_pens(&line[x], pens, count, cell->colour * 16, opaque);
+			if (pens && tmnt_video_tiles_shown)
 			{
-				cached = py * 64 + (px >> 3);
-				tile_row_at(map, px, py, &row_cache);
-			}
-			pen = tile_pen(&row_cache, px & 7);
-			if (opaque || pen)
-				line[x] = (uint16_t)(row_cache.colour * 16 + pen);
-			if (pen && tmnt_video_tiles_shown)
-			{
-				tmnt_video_tiles_shown[row_cache.tile] |= (uint8_t)(1 << map);
+				tmnt_video_tiles_shown[cell->code] |= (uint8_t)(1 << map);
 				if (tmnt_video_tile_palettes)
-					tmnt_video_tile_palettes[row_cache.tile] = (uint8_t)row_cache.colour;
+					tmnt_video_tile_palettes[cell->code] = (uint8_t)cell->colour;
 			}
 		}
 	}
 }
 
-/* drawgfx's transtable for one cell: pen 0 left out, pen 15 a shadow when the sprite casts one. A 16 x 16 cell is
-   four 8 x 8 quarters (k051960's spritelayout_reverse), its pens' bit planes in four bytes a row; the cell's place
-   in the ROM and each row's are worked out once, not for each pixel */
+/* drawgfx's transtable for one cell (k051960's spritelayout_reverse: 16 x 16 pixels in four 8 x 8 quarters): pen 0
+   left out, pen 15 a shadow when the sprite casts one; a row at a time, its 16 pens in one number */
 static void draw_cell(int code, int colour, bool flip_x, bool flip_y, int left, int top, bool shadow)
 {
-	const int index = code % SPRITES;
-	const uint8_t *cell = &game_sprites[(size_t)index * 128u];
-	const int x_from = CLIP_LEFT - g_left - left < 0 ? 0 : CLIP_LEFT - g_left - left;
-	const int x_to = CLIP_RIGHT + g_right - left > 15 ? 15 : CLIP_RIGHT + g_right - left;
+	const uint8_t *data = &game_sprites[(size_t)(code % SPRITES) * 128u];
+	/* (the cell's columns on the screen) */
+	const int first = CLIP_LEFT - g_left - left > 0 ? CLIP_LEFT - g_left - left : 0;
+	const int last = CLIP_RIGHT + g_right - left < 15 ? CLIP_RIGHT + g_right - left : 15;
+	const int base = colour * 16;
+	bool shown = false;
 
+	if (first > last)
+		return;
 	for (int y = 0; y < 16; y++)
 	{
-		const int screen_y = top + y;
-		const int source_y = flip_y ? 15 - y : y;
-		const uint8_t *row;
-		uint32_t pens[2];
-		uint16_t *line;
+		const int screen_y = top + y, row = flip_y ? 15 - y : y;
+		const uint8_t *halves = data + (row & 8) * 8 + (row & 7) * 4;
+		uint64_t pens;
+		uint16_t *pixel;
 
 		if (screen_y < CLIP_TOP || screen_y > CLIP_BOTTOM)
 			continue;
-		row = cell + (size_t)((source_y & 8) * 8 + (source_y & 7) * 4);
-		pens[0] = row_pens(row);         /* (the row's left quarter, and right: 32 bytes on) */
-		pens[1] = row_pens(row + 32);
-		line = &g_bitmap[screen_y * BITMAP_WIDTH + BITMAP_LEFT + left];
-		for (int x = x_from; x <= x_to; x++)
+		pens = row_pens(halves) | (uint64_t)row_pens(halves + 32) << 32;
+		if (!pens)
+			continue;
+		if (flip_x)
+			pens = (uint64_t)pens_reversed((uint32_t)pens) << 32 | pens_reversed((uint32_t)(pens >> 32));
+		pens >>= 4 * first;
+		if (last < 15)
+			pens &= ((uint64_t)1 << (4 * (last - first + 1))) - 1u;
+		if (!pens)
+			continue;
+		shown = true;
+		pixel = &g_bitmap[screen_y * BITMAP_WIDTH + BITMAP_LEFT + left + first];
+		for (; pens; pens >>= 4, pixel++)
 		{
-			const int source_x = flip_x ? 15 - x : x;
-			const int pen = (int)((pens[source_x >> 3] >> (4 * (7 - (source_x & 7)))) & 15u);
-			uint16_t *pixel;
+			const int pen = (int)(pens & 15);
 
 			if (!pen)
 				continue;
-			if (tmnt_video_sprites_shown)
-			{
-				tmnt_video_sprites_shown[index] = 1;
-				if (tmnt_video_sprite_palettes)
-					tmnt_video_sprite_palettes[index] = (uint8_t)colour;
-			}
-			pixel = &line[x];
 			if (pen == 15 && shadow)
 			{
 				if (*pixel < PENS)
 					*pixel = (uint16_t)(*pixel + PENS);
 			}
 			else
-				*pixel = (uint16_t)(colour * 16 + pen);
+				*pixel = (uint16_t)(base + pen);
 		}
+	}
+	if (shown && tmnt_video_sprites_shown)
+	{
+		tmnt_video_sprites_shown[code % SPRITES] = 1;
+		if (tmnt_video_sprite_palettes)
+			tmnt_video_sprite_palettes[code % SPRITES] = (uint8_t)colour;
 	}
 }
 
@@ -584,6 +603,27 @@ static uint8_t shade(uint8_t component)
 	return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value);
 }
 
+/* The pens' colours from the palette RAM, the entries that changed since the last frame drawn: all of them the
+   first time (the RAM seen and the colours start as zeroes, which are each other's) */
+static void update_colours(void)
+{
+	const uint8_t *palette = tmnt_board.palette;
+
+	if (memcmp(g_palette_seen, palette, sizeof(g_palette_seen)) == 0)
+		return;
+	for (int entry = 0; entry < PENS; entry++)
+	{
+		const int raw = palette[entry * 2] << 8 | palette[entry * 2 + 1];
+		const uint8_t red = pal5bit(raw & 0x1F), green = pal5bit((raw >> 5) & 0x1F), blue = pal5bit((raw >> 10) & 0x1F);
+
+		if (g_palette_seen[entry * 2] == palette[entry * 2] && g_palette_seen[entry * 2 + 1] == palette[entry * 2 + 1])
+			continue;
+		g_colours[entry] = (uint32_t)red << 16 | (uint32_t)green << 8 | blue;
+		g_colours[PENS + entry] = (uint32_t)shade(red) << 16 | (uint32_t)shade(green) << 8 | shade(blue);
+	}
+	memcpy(g_palette_seen, palette, sizeof(g_palette_seen));
+}
+
 void tmnt_video_set_layer_window(int map, int first, int last)
 {
 	if (map >= 1 && map <= 2)
@@ -630,16 +670,10 @@ void tmnt_video_vblank_start(tmnt_frame *frame)
 	}
 	if (frame)
 	{
-		uint32_t pens[2 * PENS];
+		const int left = g_left, width = TMNT_VIDEO_WIDTH + g_left + g_right;
+		const bool wide = width > TMNT_VIDEO_WIDTH;
 
-		for (int entry = 0; entry < PENS; entry++)
-		{
-			const int raw = tmnt_board.palette[entry * 2] << 8 | tmnt_board.palette[entry * 2 + 1];
-			const uint8_t red = pal5bit(raw & 0x1F), green = pal5bit((raw >> 5) & 0x1F), blue = pal5bit((raw >> 10) & 0x1F);
-
-			pens[entry] = (uint32_t)red << 16 | (uint32_t)green << 8 | blue;
-			pens[PENS + entry] = (uint32_t)shade(red) << 16 | (uint32_t)shade(green) << 8 | shade(blue);
-		}
+		update_colours();
 		/* tmnt.cpp's screen_update */
 		draw_layer(2, true);
 		if ((tmnt_board.priority & 1) == 1)
@@ -648,23 +682,21 @@ void tmnt_video_vblank_start(tmnt_frame *frame)
 		if ((tmnt_board.priority & 1) == 0)
 			draw_sprites();
 		draw_layer(0, false);
+		/* the pens into colours, a line at a time: the board's picture, or WIDE's with its sides and the board's
+		   320 columns out of it */
+		g_wide_width = width;
+		g_wide_left = left;
 		for (int y = 0; y < TMNT_VIDEO_HEIGHT; y++)
-			for (int x = 0; x < TMNT_VIDEO_WIDTH; x++)
-			{
-				const uint16_t pen = g_bitmap[(CLIP_TOP + y) * BITMAP_WIDTH + BITMAP_LEFT + x];
+		{
+			const uint16_t *line = &g_bitmap[(CLIP_TOP + y) * BITMAP_WIDTH + BITMAP_LEFT - left];
+			uint32_t *board = &frame->pixels[y * TMNT_VIDEO_WIDTH];
+			uint32_t *colours = wide ? &g_wide[y * TMNT_VIDEO_MAX_WIDTH] : board;
 
-				frame->pixels[y * TMNT_VIDEO_WIDTH + x] = pen == BLACK_PEN ? 0u : pens[pen % (2 * PENS)];
-			}
-		/* WIDE's picture: the same with its sides */
-		g_wide_width = TMNT_VIDEO_WIDTH + g_left + g_right;
-		g_wide_left = g_left;
-		for (int y = 0; (g_left || g_right) && y < TMNT_VIDEO_HEIGHT; y++)
-			for (int x = 0; x < g_wide_width; x++)
-			{
-				const uint16_t pen = g_bitmap[(CLIP_TOP + y) * BITMAP_WIDTH + BITMAP_LEFT - g_left + x];
-
-				g_wide[y * TMNT_VIDEO_MAX_WIDTH + x] = pen == BLACK_PEN ? 0u : pens[pen % (2 * PENS)];
-			}
+			for (int x = 0; x < width; x++)
+				colours[x] = g_colours[line[x]];
+			if (wide)
+				memcpy(board, colours + left, TMNT_VIDEO_WIDTH * sizeof(uint32_t));
+		}
 	}
 	/* the K051960's DMA, unless the 051937 has the sprites off */
 	if (!(tmnt_board.sprite_control & 0x10))

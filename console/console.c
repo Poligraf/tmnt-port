@@ -137,14 +137,15 @@ void console_set_mode_lives(int mode)
 /* ---- the players and the slots ---- */
 
 /* Whether a START on 'slot' would bring its turtle in: always, but in Splinter Way once its continues are
-   used (the first coin and 3 more; BOSS RUSH the first coin alone) */
+   used (the first coin and 3 more; BOSS RUSH the first coin alone), unless it is a LAN game whose host chose FREE PLAY
+   (players' issue 29: "continues capped with no way to continue once they are gone") */
 static bool start_open(int slot)
 {
 	if (console.ronin && console.page == PAGE_GAME && console_slot_of[console.chooser] != slot)
 		return false;    /* (RONIN: its one player alone, the other boxes' lines cleared) */
 	if (PLAYER(PLAYER_ADDRESS(slot))->lives != 0u)
 		return true;
-	return console.mode != MODE_SPLINTER_WAY
+	return console.mode != MODE_SPLINTER_WAY || console_lan_free_play()
 		|| console_coins_put[slot] <= (console.boss_rush ? BOSS_RUSH_CONTINUES : SPLINTER_WAY_CONTINUES);
 }
 
@@ -750,7 +751,13 @@ bool console_attach(const char *folder)
 	console_settings.dsw[2] |= 0x01u;    /* (the screen the right way up: OPTIONS has no SCREEN, Sebas) */
 	tmnt_board.dsw[2] = console_settings.dsw[2] | TMNT_DSW3_SERVICE;    /* (the test mode's switch off) */
 	console_settings.dsw[2] = tmnt_board.dsw[2];
-	return draw_load_font(folder);
+	console_correct_data();
+	{
+		const bool letters = draw_load_font(folder);
+		const bool splash = draw_load_splash(folder);
+
+		return letters && splash;
+	}
 }
 
 void console_overlay(console_picture *frame)
@@ -854,12 +861,13 @@ void console_describe(char *text, size_t size)
 	static const char *const pages[] = { "presentation", "attract", "menu", "splinter way", "level select", "options",
 		"video", "sound test", "controls", "lan", "lan name", "lan rooms", "lan room", "choice", "starting", "game" };
 
-	snprintf(text, size, "page %s, mode %s, turtle %d, slots %d %d %d %d, coins %d %d %d %d, lives %X, area %u, difficulty %u%s%s%s%s%s",
+	snprintf(text, size, "page %s, mode %s, turtle %d, slots %d %d %d %d, coins %d %d %d %d, lives %X, area %u, difficulty %u%s%s%s%s%s%s",
 		pages[console.page],
 		console.mode == MODE_SPLINTER_WAY ? "splinter way" : "arcade", console.turtle, console_slot_of[0],
 		console_slot_of[1], console_slot_of[2], console_slot_of[3], console_coins_put[0], console_coins_put[1],
 		console_coins_put[2], console_coins_put[3], (unsigned)lives_per_credit, (unsigned)area, (unsigned)difficulty,
 		console.level_select ? (console.infinite_lives ? ", level select, infinite lives" : ", level select") : "",
 		console.level_select && console.infinite_health ? ", infinite health" : "",
-		console.level_select && console.original_turtles ? ", original turtles" : "", console_same_turtle >= 0 ? ", same turtle" : "", console.ronin ? ", ronin" : console.boss_rush ? (console.rush_crossing ? ", boss rush, crossing" : ", boss rush") : "");
+		console.level_select && console.original_turtles ? ", original turtles" : "", console_same_turtle >= 0 ? ", same turtle" : "", console.ronin ? ", ronin" : console.boss_rush ? (console.rush_crossing ? ", boss rush, crossing" : ", boss rush") : "",
+		console_lan_free_play() ? ", lan free play" : "");
 }
